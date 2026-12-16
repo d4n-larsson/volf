@@ -6,7 +6,8 @@ import { scatterChart } from "./charts/scatter.js";
 import { cheapestWindow, from } from "./cheapest.js";
 import { createFlow } from "./flow.js";
 import { $, el, legend, stats, table, text } from "./dom.js";
-import { dateFmt, fullFmt, isoDay, localDay, monthFmt, num, sek, timeFmt } from "./format.js";
+import { dateFmt, fullFmt, isoDay, localDay, monthFmt, num, ore, power, sek, timeFmt } from "./format.js";
+import { baseLoad, timing } from "./insights.js";
 import { applyStatic, getLang, setLang, t } from "./i18n.js";
 import { clampView, stepFor, zoomAround } from "./scale.js";
 import { COST, COST_PARTS, ENERGY, ENERGY_KEYS, FORECAST, PRICE, SERIES, SOURCES, STEP_S, STRINGS, TOTAL_PRICE, monthly, weekly } from "./series.js";
@@ -25,6 +26,8 @@ let prices = [];
 // The last 400 days from /api/energy, fetched every PAST_MS: the month's and year's savings, and the months table.
 let pastDays = [];
 let pastFetched = 0;
+// The last 7 days in 5-minute steps, fetched with pastDays: the nights' base load.
+let pastNights = [];
 
 
 const sum = (rows, key) => rows.reduce((n, r) => n + r[key], 0);
@@ -374,6 +377,23 @@ function drawDays(daily) {
   $("cost-note").textContent = t("unpriced", { n: unpriced });
 }
 
+// The base load of the last nights, and what the timing of the range's use cost against using
+// power evenly over each day.
+function drawInsights(daily) {
+  const base = baseLoad(pastNights);
+  const avg = prices.filter((p) => p.ms < Date.now());
+  const avgPrice = avg.length ? avg.reduce((n, p) => n + p.total_sek_per_kwh, 0) / avg.length : 0;
+  const tm = timing(daily, prices);
+  stats($("insights"), [
+    base == null
+      ? { label: t("baseLoad"), value: "–", sub: t("baseLoadNone") }
+      : { label: t("baseLoad"), value: power(base), sub: t("baseLoadSub", { kwh: num(base * 8.76, 0), kr: num(base * 8.76 * avgPrice, 0) }) },
+    tm == null
+      ? { label: t("avgPaid"), value: "–", sub: t("avgPaidNone") }
+      : { label: t("avgPaid"), value: ore(tm.paid), sub: t(tm.kr > 0 ? "avgPaidCost" : "avgPaidSaved", { even: ore(tm.even), kr: num(Math.abs(tm.kr), 2) }) },
+  ]);
+}
+
 // Grid energy and money per calendar month, newest first, to set beside the bills.
 function drawMonths() {
   table($("months-table"),
@@ -401,6 +421,7 @@ function drawAll() {
   drawDays(daily);
   drawValue(daily);
   drawMonths();
+  drawInsights(daily);
   drawHeating(heat);
 }
 
@@ -412,14 +433,16 @@ async function refreshRange() {
   const stepS = view ? stepFor(view[1] - view[0]) : STEP_S[days];
   try {
     const pastStale = Date.now() - pastFetched > PAST_MS;
-    const [hist, daily, priced, twoDays, forecastRows, ahead, stringDays, health, year, heat] = await Promise.all([
+    const [hist, daily, priced, twoDays, forecastRows, ahead, stringDays, health, year, heat, nights] = await Promise.all([
       api.history(...histRange, stepS), api.energy(days), api.prices(...priceRange), api.prices(w.today[0], w.tomorrow[1]),
       api.forecast(...priceRange), api.forecast(w.today[0], w.tomorrow[1]), api.strings(days), api.battery(days),
       pastStale ? api.energy(400) : Promise.resolve(pastDays),
       api.heating(Math.max(days, 30)),
+      pastStale ? api.history(Date.now() - 7 * 864e5, Date.now(), 300) : Promise.resolve(pastNights),
     ]);
     if (pastStale) {
       pastDays = year;
+      pastNights = nights;
       pastFetched = Date.now();
     }
     prices = priced;

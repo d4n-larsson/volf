@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { barPath } from "../public/js/charts/columns.js";
 import { niceTicks, tickDecimals, timeTicks } from "../public/js/scale.js";
 import { monthly, weekly } from "../public/js/series.js";
+import { baseLoad, timing } from "../public/js/insights.js";
 
 test("niceTicks covers the range in round steps", () => {
   assert.deepEqual(niceTicks(-7.3, 9.1), [-8, -6, -4, -2, 0, 2, 4, 6, 8, 10]);
@@ -119,4 +120,28 @@ test("monthly splits the import cost into the supplier's and the grid's bill", (
   assert.equal(m[0].grid_bill_sek, 6.25);
   assert.ok(Math.abs(m[1].supplier_bill_sek - (6.25 + 1.25)) < 1e-9);
   assert.ok(Math.abs(m[1].grid_bill_sek - (6.25 + 6.25)) < 1e-9);
+});
+
+test("baseLoad is the median of each night's lowest 5-minute average from 01 to 05", () => {
+  const at = (d, h, w) => ({ ms: new Date(2026, 11, d, h, 30).getTime(), load_w: w });
+  assert.equal(baseLoad([]), null);
+  assert.equal(baseLoad([at(16, 23, 100), at(17, 0, 100), at(17, 5, 100)]), null);
+  assert.equal(baseLoad([at(17, 2, 400), at(17, 3, 300), at(18, 1, 500), at(18, 4, 520), at(19, 2, 250), at(19, 22, 90)]), 300);
+  assert.equal(baseLoad([at(17, 2, 400), at(18, 3, 200)]), 300);
+});
+
+test("timing compares what you paid with using power evenly over each fully priced day", () => {
+  const day = (d) => new Date(2026, 11, d).getTime();
+  const quarters = (d, n, price) => Array.from({ length: n }, (_, i) => ({ ms: day(d) + i * 9e5, total_sek_per_kwh: price(i) }));
+  const prices = [...quarters(15, 96, () => 9), ...quarters(16, 96, (i) => (i < 48 ? 1 : 3)), ...quarters(17, 40, () => 2)];
+  const now = day(17) + 40 * 9e5;
+  const d16 = { day: "2026-12-16", import_kwh: 10, import_sek: 15 }, d17 = { day: "2026-12-17", import_kwh: 5, import_sek: 12 };
+  assert.deepEqual(timing([d16], prices, now), { paid: 1.5, even: 2, kr: -5 });
+  // Today counts with its prices up to now.
+  const both = timing([d16, d17], prices, now);
+  assert.ok(Math.abs(both.even - 2) < 1e-9 && Math.abs(both.paid - 27 / 15) < 1e-9 && Math.abs(both.kr + 3) < 1e-9);
+  // A day whose prices start after midnight (the range's first day) is left out.
+  assert.equal(timing([{ day: "2026-12-15", import_kwh: 4, import_sek: 40 }], prices.slice(10), now), null);
+  const daily = [d16];
+  assert.equal(timing(daily, []), null);
 });
