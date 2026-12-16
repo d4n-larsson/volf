@@ -144,7 +144,8 @@ const kwhOf = (rows, [from, to]) => rows.filter((r) => r.ms >= from && r.ms < to
 
 // Forecast against actual solar, over the price chart's window, and today's and tomorrow's totals.
 // todayRow: today's /api/energy row (none before the day's first quarter hour), for today's actual kWh.
-function drawSolar(forecastRows, hist, histStepS, range, aheadRows, todayRow) {
+// snow: SMHI's latest snow depth near the house, or undefined.
+function drawSolar(forecastRows, hist, histStepS, range, aheadRows, todayRow, snow) {
   const w = windows();
   const has = aheadRows.length > 0;
   $("solar-note").hidden = has;
@@ -154,6 +155,9 @@ function drawSolar(forecastRows, hist, histStepS, range, aheadRows, todayRow) {
     stats($("solar-stats"), [
       { label: t("solarToday"), value: `${num(actual)} kWh`, sub: t("todayVsForecast", { actual: num(actual), forecast: num(kwhOf(aheadRows, w.today)) }) },
       { label: t("solarTomorrow"), value: `${num(kwhOf(aheadRows, w.tomorrow))} kWh`, sub: t("tomorrowForecast") },
+      snow
+        ? { label: t("snowDepth"), value: `${num(snow.depth_m * 100, 0)} cm`, sub: t(snow.depth_m > 0 ? "snowNote" : "noSnow", { station: snow.station_name }) }
+        : { label: t("snowDepth"), value: "–", sub: t("noSnowData") },
     ]);
   }
   lineChart($("solar"), forecastRows, [
@@ -267,13 +271,16 @@ function drawValue(daily) {
 
 // Outdoor (SMHI, hourly), the battery's cells and the inverter on one °C axis that fits them.
 const OUTDOOR = { get name() { return t("outdoors"); }, color: "var(--s1)" };
+// The forecast: a lighter step of the outdoor blue, as the solar forecast is of Solar's.
+const OUTDOOR_FORECAST = { get name() { return t("outdoorForecast"); }, color: "var(--s7)" };
 const CELLS = { get name() { return t("battery"); }, color: "var(--s4)" };
 const INVERTER = { get name() { return t("inverterTemp"); }, color: "var(--s5)" };
-function drawTemps(hist, outdoorRows, histStepS, range) {
-  const seen = [...outdoorRows.map((r) => r.temp_c), ...hist.flatMap((r) => [r.cell_min_c, r.cell_max_c, r.inverter_c])].filter((v) => v != null);
+function drawTemps(hist, weather, histStepS, range) {
+  const seen = [...weather.measured, ...weather.forecast].map((r) => r.temp_c).concat(hist.flatMap((r) => [r.cell_min_c, r.cell_max_c, r.inverter_c])).filter((v) => v != null);
   lineChart($("temps"), hist, [
     { ...CELLS, get: (r) => r.cell_min_c, lo: (r) => r.cell_min_c, hi: (r) => r.cell_max_c },
-    { ...OUTDOOR, rows: outdoorRows, stepMs: 3600_000, get: (r) => r.temp_c },
+    { ...OUTDOOR, rows: weather.measured, stepMs: 3600_000, get: (r) => r.temp_c },
+    { ...OUTDOOR_FORECAST, rows: weather.forecast, stepMs: 3600_000, get: (r) => r.temp_c },
     { ...INVERTER, get: (r) => r.inverter_c },
   ], {
     label: t("tempsTitle"),
@@ -284,22 +291,34 @@ function drawTemps(hist, outdoorRows, histStepS, range) {
     valueFmt: (v) => `${num(v, 1)} °C`,
     rangeFmt: (a, b) => `${num(a, 1)}–${num(b, 1)}`,
     stepMs: histStepS * 1000,
+    marker: Date.now(),
     ...zoomFor("temps", range),
   });
 }
 
 // The house's use against the outdoor temperature: kWh per degree colder from the fitted line, the
 // whole days as dots, every day in the table.
-function drawHeating(h) {
+// twoDays and w: today's and tomorrow's prices and their windows, for what tomorrow's use may cost.
+function drawHeating(h, twoDays, w) {
   const full = h.days.filter((d) => d.full && d.temp_avg != null);
   const today = h.days.find((d) => d.day === isoDay(new Date()));
   const f = h.fit;
+  const ahead = h.forecast.find((d) => d.day === isoDay(new Date(w.tomorrow[0])) && d.hours >= 20);
+  const tomorrowPrices = twoDays.filter((p) => p.ms >= w.tomorrow[0] && p.ms < w.tomorrow[1]);
+  const kwh = f && ahead ? Math.max(0, f.kwh_at_zero - f.kwh_per_degree * ahead.temp_avg) : null;
+  const price = tomorrowPrices.length >= 92 ? tomorrowPrices.reduce((n, p) => n + p.total_sek_per_kwh, 0) / tomorrowPrices.length : null;
+  const temp = ahead ? num(ahead.temp_avg, 1) : "";
   stats($("heating-stats"), [
     f
       ? { label: t("perDegree"), value: `${num(f.kwh_per_degree, 1)} kWh`, sub: t("perDegreeNote", { days: f.days, r2: num(f.r2, 2) }) }
       : { label: t("perDegree"), value: "–", sub: t("fitPending", { n: full.length }) },
     { label: t("atZero"), value: f ? `${num(f.kwh_at_zero, 0)} kWh` : "–", sub: t("atZeroNote") },
     { label: t("outdoorToday"), value: today?.temp_avg != null ? `${num(today.temp_avg, 1)} °C` : "–", sub: t("outdoorNote", { station: h.station || "–" }) },
+    !ahead
+      ? { label: t("tomorrowUse"), value: "–", sub: t("noTempForecast") }
+      : kwh == null
+        ? { label: t("tomorrowUse"), value: "–", sub: t("tomorrowUsePending", { temp }) }
+        : { label: t("tomorrowUse"), value: `≈ ${num(kwh, 0)} kWh`, sub: price == null ? t("tomorrowUseNote", { temp }) : t("tomorrowUseCost", { temp, kr: num(kwh * price, 0) }) },
   ]);
   scatterChart($("heating"), full, {
     x: (d) => d.temp_avg,
@@ -434,10 +453,10 @@ let last = null;
 // Draws everything from the last fetch. Charts in a hidden tab skip themselves (they have no width).
 function drawAll() {
   if (!last) return;
-  const { hist, daily, twoDays, forecastRows, ahead, stringDays, health, heat, outdoorRows, stepS, histRange, priceRange, w } = last;
+  const { hist, daily, twoDays, forecastRows, ahead, stringDays, health, heat, weather, stepS, histRange, priceRange, w } = last;
   drawHistory(hist, stepS, histRange);
   drawPrices(priceRange, cheapestBands(twoDays, w));
-  drawSolar(forecastRows, hist, stepS, priceRange, ahead, daily.find((d) => d.day === isoDay(new Date())));
+  drawSolar(forecastRows, hist, stepS, priceRange, ahead, daily.find((d) => d.day === isoDay(new Date())), weather.snow.at(-1));
   drawStrings(stringDays);
   drawBattery(health, hist, stepS, histRange);
   drawCheapest(twoDays, w);
@@ -445,8 +464,8 @@ function drawAll() {
   drawValue(daily);
   drawMonths();
   drawInsights(daily);
-  drawTemps(hist, outdoorRows, stepS, histRange);
-  drawHeating(heat);
+  drawTemps(hist, weather, stepS, priceRange);
+  drawHeating(heat, twoDays, w);
 }
 
 async function refreshRange() {
@@ -457,13 +476,13 @@ async function refreshRange() {
   const stepS = view ? stepFor(view[1] - view[0]) : STEP_S[days];
   try {
     const pastStale = Date.now() - pastFetched > PAST_MS;
-    const [hist, daily, priced, twoDays, forecastRows, ahead, stringDays, health, year, heat, nights, outdoorRows] = await Promise.all([
+    const [hist, daily, priced, twoDays, forecastRows, ahead, stringDays, health, year, heat, nights, weather] = await Promise.all([
       api.history(...histRange, stepS), api.energy(days), api.prices(...priceRange), api.prices(w.today[0], w.tomorrow[1]),
       api.forecast(...priceRange), api.forecast(w.today[0], w.tomorrow[1]), api.strings(days), api.battery(days),
       pastStale ? api.energy(400) : Promise.resolve(pastDays),
       api.heating(Math.max(days, 30)),
       pastStale ? api.history(Date.now() - 7 * 864e5, Date.now(), 300) : Promise.resolve(pastNights),
-      api.outdoor(...histRange),
+      api.outdoor(...priceRange),
     ]);
     if (pastStale) {
       pastDays = year;
@@ -471,7 +490,7 @@ async function refreshRange() {
       pastFetched = Date.now();
     }
     prices = priced;
-    last = { hist, daily, twoDays, forecastRows, ahead, stringDays, health, heat, outdoorRows, stepS, histRange, priceRange, w };
+    last = { hist, daily, twoDays, forecastRows, ahead, stringDays, health, heat, weather, stepS, histRange, priceRange, w };
     drawAll();
     showPrice(prices);
     if (focusAfter) $(focusAfter).querySelector(".hit")?.focus();
@@ -521,7 +540,7 @@ function setupLanguage() {
     applyStatic();
     buttons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === getLang())));
     legend($("power-legend"), SERIES, "lkey");
-    legend($("temps-legend"), [OUTDOOR, CELLS, INVERTER], "lkey");
+    legend($("temps-legend"), [OUTDOOR, OUTDOOR_FORECAST, CELLS, INVERTER], "lkey");
     legend($("energy-legend"), SERIES, "key");
     legend($("price-legend"), [PRICE, TOTAL_PRICE], "lkey");
     legend($("solar-legend"), [FORECAST, SERIES[0]], "lkey");

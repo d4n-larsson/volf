@@ -9,7 +9,8 @@
 #   GET /api/forecast?from=MS&to=MS          expected solar W per quarter hour (default: 24 h back, 48 h ahead)
 #   GET /api/battery?days=N                  efficiency, cycles, temperature and charge per day (default 30)
 #   GET /api/heating?days=N                  use against outdoor temperature per day, and kWh per degree
-#   GET /api/outdoor?from=MS&to=MS           SMHI's outdoor temperature per hour (default: the last 24 h)
+#   GET /api/outdoor?from=MS&to=MS           SMHI's outdoor temperature per hour, the forecast after it, and
+#                                            snow depths (default: the last 24 h)
 #   GET /health                              200 when the database answers
 import battery;
 import heating;
@@ -153,7 +154,7 @@ fn outdoor(c: Ctx, input: PricesInput) -> result[http.Response] uses net, clock 
     if w[1] - w[0] > 400 * day_ms {
         return err("bad_request: at most 400 days");
     }
-    return ok(web.json_reply(200, try client_err(weather.between(c.db, w[0], w[1]))));
+    return ok(web.json_reply(200, try client_err(weather.weather_between(c.db, w[0], w[1]))));
 }
 
 fn battery_health(c: Ctx, input: EnergyInput) -> result[http.Response] uses net {

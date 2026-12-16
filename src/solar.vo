@@ -1,10 +1,12 @@
 # Solar forecast per quarter hour from Open-Meteo's radiation forecast on tilted panels (free, no
 # key): each plane's power is the radiation on it (W/m²) times its peak power (kWp) times an
 # efficiency that covers losses and soiling; the forecast is the sum. Fetched hourly for today and
-# tomorrow into the table solar_forecast.
+# tomorrow into the table solar_forecast. The outdoor temperature forecast per hour comes from the
+# same place, into temp_forecast.
 import postgres.client;
 import std.http;
 import std.json;
+import std.option;
 import std.time;
 
 const host = "api.open-meteo.com";
@@ -104,12 +106,77 @@ export fn combine(
     return map(starts, fn(ms) => new Forecast { ms: ms, pv_w: total[ms] });
 }
 
-fn fetch(address: str) -> result[map[int, float]] uses net(host) {
+fn body(address: str) -> result[str] uses net(host) {
     let r = try http.get(address);
     if r.status != 200 {
         return err("open-meteo: status " + str(r.status));
     }
-    return radiation(r.body);
+    return ok(r.body);
+}
+
+fn fetch(address: str) -> result[map[int, float]] uses net(host) {
+    return radiation(try body(address));
+}
+
+#     temperature_url(59.3, 18.1) is "https://api.open-meteo.com/v1/forecast?latitude=59.3&longitude=18.1&hourly=temperature_2m&forecast_days=3&timezone=UTC"
+export fn temperature_url(latitude: float, longitude: float) -> str {
+    return format(
+        "https://{}/v1/forecast?latitude={}&longitude={}&hourly=temperature_2m&forecast_days=3&timezone=UTC",
+        host,
+        str(latitude),
+        str(longitude)
+    );
+}
+
+record Hours {
+    time: list[str];
+    temperature_2m: list[option.Option[float]];
+}
+
+record HourAnswer {
+    hourly: Hours;
+}
+
+# An hour's forecast temperature.
+export record HourTemp {
+    ms: int;
+    temp_c: float;
+}
+
+# The temperatures in an answer, each at its hour; missing values are left out.
+export fn temperatures(text: str) -> result[list[HourTemp]] {
+    let a: HourAnswer = try json.from_json_lenient(try json.parse_json(text));
+    let h = a.hourly;
+    if len(h.time) != len(h.temperature_2m) {
+        return err("open-meteo: times and values differ in number");
+    }
+    let out = new list[HourTemp];
+    for i, t in h.time {
+        match h.temperature_2m[i] {
+            case some(c) {
+                push(out, new HourTemp { ms: try time.parse_time(t + ":00Z"), temp_c: c });
+            }
+            case none {
+            }
+        }
+    }
+    return ok(out);
+}
+
+# Fetches the temperature forecast for a place and stores it: how many hours were stored.
+export fn update_temperatures(
+    db: client.Database[uses net],
+    latitude: float,
+    longitude: float
+) -> result[int] uses net {
+    let found = try temperatures(try body(temperature_url(latitude, longitude)));
+    for h in found {
+        let st = client.sql(
+            "insert into temp_forecast (start, temp_c) values (to_timestamp(?::float8 / 1000), ?)" + " on conflict (start) do update set temp_c = excluded.temp_c"
+        );
+        let _ = try client.exec(db, st, [client.Value.integer(h.ms), client.Value.real(h.temp_c)]);
+    }
+    return ok(len(found));
 }
 
 # Fetches the forecast for the planes at a place and stores it: how many quarters were stored.
@@ -167,4 +234,9 @@ fn radiation_of(starts: list[int], values: list[float]) -> map[int, float] {
         set m[ms] = values[i];
     }
     return m;
+}
+
+test "temperatures are read per hour, without the missing ones" {
+    let text = "{\"hourly\": {\"time\": [\"2026-12-16T00:00\", \"2026-12-16T01:00\"], \"temperature_2m\": [2.2, null]}}";
+    expect_eq(temperatures(text), ok([new HourTemp { ms: 1797379200000, temp_c: 2.2 }]));
 }

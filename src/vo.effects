@@ -205,13 +205,18 @@ rates.vo:tariff_on pure
 rates.vo:test "a tariff takes each rate's value from its day on" pure
 rates.vo:value_on pure
 solar.vo:between uses net
+solar.vo:body uses net("api.open-meteo.com")
 solar.vo:combine pure
 solar.vo:fetch uses net("api.open-meteo.com")
 solar.vo:parse_planes pure
 solar.vo:radiation pure
 solar.vo:radiation_of pure
+solar.vo:temperature_url pure
+solar.vo:temperatures pure
 solar.vo:test "radiation belongs to the quarter before its time, and planes add up" pure
+solar.vo:test "temperatures are read per hour, without the missing ones" pure
 solar.vo:update uses net
+solar.vo:update_temperatures uses net
 solar.vo:url pure
 store.vo:bought pure
 store.vo:connect uses net, entropy
@@ -240,6 +245,9 @@ weather.vo:fetch uses net("opendata-download-metobs.smhi.se")
 weather.vo:find_station uses net
 weather.vo:km pure
 weather.vo:readings pure
+weather.vo:snow pure
+weather.vo:temperature pure
 weather.vo:test "readings skip values that are not numbers" pure
 weather.vo:test "the nearest active station, or the one asked for" pure
 weather.vo:update uses net
+weather.vo:weather_between uses net

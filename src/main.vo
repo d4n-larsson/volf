@@ -146,6 +146,17 @@ fn update_prices(c: api.Ctx, s: Settings, planes: list[solar.Plane]) -> int
             set due = now + hour_ms / 12;
         }
     }
+    if s.solar_latitude == 0.0 and s.solar_longitude == 0.0 {
+        return due;
+    }
+    match solar.update_temperatures(c.db, s.solar_latitude, s.solar_longitude) {
+        case ok(_) {
+        }
+        case err(e) {
+            eprint("temperature forecast: " + e);
+            set due = now + hour_ms / 12;
+        }
+    }
     if len(planes) == 0 {
         return due;
     }
@@ -160,21 +171,26 @@ fn update_prices(c: api.Ctx, s: Settings, planes: list[solar.Plane]) -> int
     return due;
 }
 
-# Stores the latest outdoor temperatures: the station (found the first time; none when there is
-# neither a station nor a position, or SMHI could not be reached, which is logged).
+# Stores the latest SMHI readings of kind from station wanted (0: the nearest): the station (found
+# the first time; none when there is neither a station nor a position, or SMHI could not be
+# reached, which is logged).
 fn update_weather(
     c: api.Ctx,
     s: Settings,
+    kind: weather.Kind,
+    wanted: int,
     known: option.Option[weather.Station]
 ) -> option.Option[weather.Station] uses console, net {
     var station = known;
     if not option.is_some(station) {
-        if s.weather_station == 0 and s.solar_latitude == 0.0 and s.solar_longitude == 0.0 {
+        if wanted == 0 and s.solar_latitude == 0.0 and s.solar_longitude == 0.0 {
             return station;
         }
-        match weather.find_station(s.solar_latitude, s.solar_longitude, s.weather_station) {
+        match weather.find_station(kind, s.solar_latitude, s.solar_longitude, wanted) {
             case ok(found) {
-                print("weather: SMHI station " + str(found.id) + " " + found.name);
+                print(
+                    "weather: " + kind.table + " from SMHI station " + str(found.id) + " " + found.name
+                );
                 set station = option.Option.some(found);
             }
             case err(e) {
@@ -185,7 +201,7 @@ fn update_weather(
     }
     match station {
         case some(st) {
-            match weather.update(c.db, st) {
+            match weather.update(c.db, kind, st) {
                 case ok(_) {
                 }
                 case err(e) {
@@ -205,10 +221,12 @@ fn collect(c: api.Ctx, s: Settings, planes: list[solar.Plane]) -> result[void]
     uses console, net, clock {
     var prices_due = 0;
     var station: option.Option[weather.Station] = option.Option.none;
+    var snow_station: option.Option[weather.Station] = option.Option.none;
     while true {
         if now_ms() >= prices_due {
             set prices_due = update_prices(c, s, planes);
-            set station = update_weather(c, s, station);
+            set station = update_weather(c, s, weather.temperature(), s.weather_station, station);
+            set snow_station = update_weather(c, s, weather.snow(), 0, snow_station);
         }
         match inverter.poll(s.inverter_host, s.inverter_port, s.inverter_unit) {
             case ok(sample) {

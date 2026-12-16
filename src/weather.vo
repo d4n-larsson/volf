@@ -1,7 +1,8 @@
-# Outdoor temperature measured by SMHI (open data, no key), from the active station nearest the
-# house or the one the settings name. The nearest is found here from SMHI's list of stations, so the
-# house's position is never sent. Hourly values go into the table outdoor_temp: the last four months
-# the first time, then the last day each hour.
+# Outdoor temperature and snow depth measured by SMHI (open data, no key), each from the active
+# station nearest the house that measures it, or for the temperature the one the settings name. The
+# nearest is found here from SMHI's list of stations, so the house's position is never sent. Values
+# go into the tables outdoor_temp and snow_depth: the last four months the first time, then the last
+# day each hour.
 import postgres.client;
 import std.http;
 import std.json;
@@ -9,12 +10,44 @@ import std.math;
 import std.option;
 
 const host = "opendata-download-metobs.smhi.se";
-const base = "https://opendata-download-metobs.smhi.se/api/version/1.0/parameter/1";
+const base = "https://opendata-download-metobs.smhi.se/api/version/1.0/parameter/";
 
-# An hourly outdoor temperature.
+# What to read: SMHI's parameter, and the table and column it is stored in.
+export record Kind {
+    parameter: int;
+    table: str;
+    column: str;
+}
+
+# Air temperature, hourly.
+export fn temperature() -> Kind {
+    return new Kind { parameter: 1, table: "outdoor_temp", column: "temp_c" };
+}
+
+# Snow depth in metres, once a day at 06 UTC.
+export fn snow() -> Kind {
+    return new Kind { parameter: 8, table: "snow_depth", column: "depth_m" };
+}
+
+# An hourly outdoor temperature, measured or forecast.
 export record Outdoor {
     ms: int;
     temp_c: float;
+}
+
+# A snow depth, and where it was measured.
+export record Snow {
+    ms: int;
+    depth_m: float;
+    station_name: str;
+}
+
+# The measured temperatures, the forecast ones after the last measured hour (solar.vo fetches them)
+# and the snow depths from the day before from_ms, for a window.
+export record Weather {
+    measured: list[Outdoor];
+    forecast: list[Outdoor];
+    snow: list[Snow];
 }
 
 # The outdoor temperatures from from_ms (the hour before it included, so a line starts at the edge)
@@ -25,6 +58,34 @@ export fn between(db: client.Database[uses net], from_ms: int, to_ms: int) -> re
         "select (extract(epoch from ts) * 1000)::bigint as ms, temp_c from outdoor_temp" + " where ts >= to_timestamp(?::float8 / 1000) - interval '1 hour' and ts < to_timestamp(?::float8 / 1000) order by ts"
     );
     return client.query_as(db, st, [client.Value.integer(from_ms), client.Value.integer(to_ms)]);
+}
+
+export fn weather_between(
+    db: client.Database[uses net],
+    from_ms: int,
+    to_ms: int
+) -> result[Weather] uses net {
+    let measured = try between(db, from_ms, to_ms);
+    var after = from_ms;
+    if len(measured) > 0 {
+        set after = measured[len(measured) - 1].ms + 1;
+    }
+    let window = [client.Value.integer(after), client.Value.integer(to_ms)];
+    let forecast: list[Outdoor] = try client.query_as(
+        db,
+        client.sql(
+            "select (extract(epoch from start) * 1000)::bigint as ms, temp_c from temp_forecast" + " where start >= to_timestamp(?::float8 / 1000) and start < to_timestamp(?::float8 / 1000) order by start"
+        ),
+        window
+    );
+    let depths: list[Snow] = try client.query_as(
+        db,
+        client.sql(
+            "select (extract(epoch from ts) * 1000)::bigint as ms, depth_m, station_name from snow_depth" + " where ts >= to_timestamp(?::float8 / 1000) - interval '1 day' and ts < to_timestamp(?::float8 / 1000) order by ts"
+        ),
+        [client.Value.integer(from_ms), client.Value.integer(to_ms)]
+    );
+    return ok(new Weather { measured: measured, forecast: forecast, snow: depths });
 }
 
 export record Station {
@@ -87,10 +148,10 @@ record Values {
     value: list[Value];
 }
 
-# One measured temperature.
+# One measured value.
 export record Reading {
     ms: int;
-    temp_c: float;
+    value: float;
 }
 
 # The readings in an answer; a value that is not a number is left out.
@@ -100,7 +161,7 @@ export fn readings(text: str) -> result[list[Reading]] {
     for v in vs.value {
         match parse_float(v.value) {
             case ok(t) {
-                push(out, new Reading { ms: v.date, temp_c: t });
+                push(out, new Reading { ms: v.date, value: t });
             }
             case err(_) {
             }
@@ -117,10 +178,15 @@ fn fetch(address: str) -> result[str] uses net(host) {
     return ok(r.body);
 }
 
-# The station to read: the one with id wanted, or the active one nearest the point.
-export fn find_station(latitude: float, longitude: float, wanted: int) -> result[Station] uses net {
+# The station to read kind from: the one with id wanted, or the active one nearest the point.
+export fn find_station(
+    kind: Kind,
+    latitude: float,
+    longitude: float,
+    wanted: int
+) -> result[Station] uses net {
     let known: StationList = try json.from_json_lenient(
-        try json.parse_json(try fetch(base + ".json"))
+        try json.parse_json(try fetch(base + str(kind.parameter) + ".json"))
     );
     return option.to_result(
         choose(known.station, latitude, longitude, wanted),
@@ -128,11 +194,12 @@ export fn find_station(latitude: float, longitude: float, wanted: int) -> result
     );
 }
 
-# Stores the station's latest readings (four months when the table has none of its): how many.
-export fn update(db: client.Database[uses net], s: Station) -> result[int] uses net {
+# Stores the station's latest readings of kind (four months when the table has none of its): how
+# many.
+export fn update(db: client.Database[uses net], kind: Kind, s: Station) -> result[int] uses net {
     let have: list[Count] = try client.query_as(
         db,
-        client.sql("select count(*)::int as n from outdoor_temp where station = ?"),
+        client.sql("select count(*)::int as n from " + kind.table + " where station = ?"),
         [client.Value.integer(s.id)]
     );
     var period = "latest-day";
@@ -140,15 +207,15 @@ export fn update(db: client.Database[uses net], s: Station) -> result[int] uses 
         set period = "latest-months";
     }
     let found = try readings(
-        try fetch(format("{}/station/{}/period/{}/data.json", base, s.id, period))
+        try fetch(format("{}{}/station/{}/period/{}/data.json", base, kind.parameter, s.id, period))
     );
     for r in found {
         let st = client.sql(
-            "insert into outdoor_temp (ts, temp_c, station, station_name) values (to_timestamp(?::float8 / 1000), ?, ?, ?)" + " on conflict (ts) do update set temp_c = excluded.temp_c, station = excluded.station, station_name = excluded.station_name"
+            "insert into " + kind.table + " (ts, " + kind.column + ", station, station_name) values (to_timestamp(?::float8 / 1000), ?, ?, ?)" + " on conflict (ts) do update set " + kind.column + " = excluded." + kind.column + ", station = excluded.station, station_name = excluded.station_name"
         );
         let params = [
             client.Value.integer(r.ms),
-            client.Value.real(r.temp_c),
+            client.Value.real(r.value),
             client.Value.integer(s.id),
             client.Value.text(s.name)
         ];
@@ -191,5 +258,5 @@ fn chosen_id(s: option.Option[Station]) -> int {
 
 test "readings skip values that are not numbers" {
     let text = "{\"value\": [{\"date\": 1797346800000, \"value\": \"0.8\", \"quality\": \"G\"}, {\"date\": 1797350400000, \"value\": \"\", \"quality\": \"Y\"}]}";
-    expect_eq(readings(text), ok([new Reading { ms: 1797346800000, temp_c: 0.8 }]));
+    expect_eq(readings(text), ok([new Reading { ms: 1797346800000, value: 0.8 }]));
 }

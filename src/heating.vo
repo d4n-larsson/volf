@@ -30,6 +30,8 @@ export record Heating {
     station: str;
     days: list[HeatDay];
     fit: option.Option[Fit];
+    # The forecast mean temperature of today and tomorrow (hours: how many forecast hours it is of).
+    forecast: list[DayTemp];
 }
 
 export record DayTemp {
@@ -126,7 +128,7 @@ export fn analyse(
             full: full
         });
     }
-    return new Heating { station: station, days: out, fit: fit(out) };
+    return new Heating { station: station, days: out, fit: fit(out), forecast: new list[DayTemp] };
 }
 
 record Name {
@@ -168,7 +170,15 @@ export fn read(
     if len(names) > 0 {
         set station = names[0].station_name;
     }
-    return ok(analyse(energy, temps, coverage, today, station));
+    let forecast: list[DayTemp] = try client.query_as(
+        db,
+        client.sql(
+            "select to_char((start at time zone ?)::date, 'YYYY-MM-DD') as day, avg(temp_c)::float8 as temp_avg, count(*)::int as hours" + " from temp_forecast where start >= ((now() at time zone ?)::date)::timestamp at time zone ?" + " and start < ((now() at time zone ?)::date + 2)::timestamp at time zone ? group by 1 order by 1"
+        ),
+        [z, z, z, z, z]
+    );
+    let h = analyse(energy, temps, coverage, today, station);
+    return ok(new Heating { station: h.station, days: h.days, fit: h.fit, forecast: forecast });
 }
 
 test "the fit finds kWh per degree, and only from full days" {
