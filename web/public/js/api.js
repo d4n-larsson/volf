@@ -21,3 +21,4 @@ export const forecast = (fromMs, toMs) => get(`/api/forecast?from=${fromMs}&to=$
 export const strings = (days) => get(`/api/strings?days=${days}`);
 export const battery = (days) => get(`/api/battery?days=${days}`);
 export const heating = (days) => get(`/api/heating?days=${days}`);
+export const outdoor = (fromMs, toMs) => get(`/api/outdoor?from=${fromMs}&to=${toMs}`);

@@ -265,6 +265,29 @@ function drawValue(daily) {
     ]));
 }
 
+// Outdoor (SMHI, hourly), the battery's cells and the inverter on one °C axis that fits them.
+const OUTDOOR = { get name() { return t("outdoors"); }, color: "var(--s1)" };
+const CELLS = { get name() { return t("battery"); }, color: "var(--s4)" };
+const INVERTER = { get name() { return t("inverterTemp"); }, color: "var(--s5)" };
+function drawTemps(hist, outdoorRows, histStepS, range) {
+  const seen = [...outdoorRows.map((r) => r.temp_c), ...hist.flatMap((r) => [r.cell_min_c, r.cell_max_c, r.inverter_c])].filter((v) => v != null);
+  lineChart($("temps"), hist, [
+    { ...CELLS, get: (r) => r.cell_min_c, lo: (r) => r.cell_min_c, hi: (r) => r.cell_max_c },
+    { ...OUTDOOR, rows: outdoorRows, stepMs: 3600_000, get: (r) => r.temp_c },
+    { ...INVERTER, get: (r) => r.inverter_c },
+  ], {
+    label: t("tempsTitle"),
+    range,
+    height: 200,
+    yMin: seen.length ? Math.floor(Math.min(...seen)) - 1 : undefined,
+    yMax: seen.length ? Math.ceil(Math.max(...seen)) + 1 : undefined,
+    valueFmt: (v) => `${num(v, 1)} °C`,
+    rangeFmt: (a, b) => `${num(a, 1)}–${num(b, 1)}`,
+    stepMs: histStepS * 1000,
+    ...zoomFor("temps", range),
+  });
+}
+
 // The house's use against the outdoor temperature: kWh per degree colder from the fitted line, the
 // whole days as dots, every day in the table.
 function drawHeating(h) {
@@ -411,7 +434,7 @@ let last = null;
 // Draws everything from the last fetch. Charts in a hidden tab skip themselves (they have no width).
 function drawAll() {
   if (!last) return;
-  const { hist, daily, twoDays, forecastRows, ahead, stringDays, health, heat, stepS, histRange, priceRange, w } = last;
+  const { hist, daily, twoDays, forecastRows, ahead, stringDays, health, heat, outdoorRows, stepS, histRange, priceRange, w } = last;
   drawHistory(hist, stepS, histRange);
   drawPrices(priceRange, cheapestBands(twoDays, w));
   drawSolar(forecastRows, hist, stepS, priceRange, ahead, daily.find((d) => d.day === isoDay(new Date())));
@@ -422,23 +445,25 @@ function drawAll() {
   drawValue(daily);
   drawMonths();
   drawInsights(daily);
+  drawTemps(hist, outdoorRows, stepS, histRange);
   drawHeating(heat);
 }
 
 async function refreshRange() {
-  const plots = ["power", "soc", "price", "solar", "energy", "cost", "value", "heating", "strings", "battery-temp"].map($);
+  const plots = ["power", "soc", "price", "solar", "energy", "cost", "value", "heating", "temps", "strings", "battery-temp"].map($);
   plots.forEach((p) => p.classList.add("loading"));
   const w = windows();
   const histRange = view ?? w.history, priceRange = view ?? w.prices;
   const stepS = view ? stepFor(view[1] - view[0]) : STEP_S[days];
   try {
     const pastStale = Date.now() - pastFetched > PAST_MS;
-    const [hist, daily, priced, twoDays, forecastRows, ahead, stringDays, health, year, heat, nights] = await Promise.all([
+    const [hist, daily, priced, twoDays, forecastRows, ahead, stringDays, health, year, heat, nights, outdoorRows] = await Promise.all([
       api.history(...histRange, stepS), api.energy(days), api.prices(...priceRange), api.prices(w.today[0], w.tomorrow[1]),
       api.forecast(...priceRange), api.forecast(w.today[0], w.tomorrow[1]), api.strings(days), api.battery(days),
       pastStale ? api.energy(400) : Promise.resolve(pastDays),
       api.heating(Math.max(days, 30)),
       pastStale ? api.history(Date.now() - 7 * 864e5, Date.now(), 300) : Promise.resolve(pastNights),
+      api.outdoor(...histRange),
     ]);
     if (pastStale) {
       pastDays = year;
@@ -446,7 +471,7 @@ async function refreshRange() {
       pastFetched = Date.now();
     }
     prices = priced;
-    last = { hist, daily, twoDays, forecastRows, ahead, stringDays, health, heat, stepS, histRange, priceRange, w };
+    last = { hist, daily, twoDays, forecastRows, ahead, stringDays, health, heat, outdoorRows, stepS, histRange, priceRange, w };
     drawAll();
     showPrice(prices);
     if (focusAfter) $(focusAfter).querySelector(".hit")?.focus();
@@ -496,6 +521,7 @@ function setupLanguage() {
     applyStatic();
     buttons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === getLang())));
     legend($("power-legend"), SERIES, "lkey");
+    legend($("temps-legend"), [OUTDOOR, CELLS, INVERTER], "lkey");
     legend($("energy-legend"), SERIES, "key");
     legend($("price-legend"), [PRICE, TOTAL_PRICE], "lkey");
     legend($("solar-legend"), [FORECAST, SERIES[0]], "lkey");

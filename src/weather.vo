@@ -11,6 +11,22 @@ import std.option;
 const host = "opendata-download-metobs.smhi.se";
 const base = "https://opendata-download-metobs.smhi.se/api/version/1.0/parameter/1";
 
+# An hourly outdoor temperature.
+export record Outdoor {
+    ms: int;
+    temp_c: float;
+}
+
+# The outdoor temperatures from from_ms (the hour before it included, so a line starts at the edge)
+# to to_ms, oldest first.
+export fn between(db: client.Database[uses net], from_ms: int, to_ms: int) -> result[list[Outdoor]]
+    uses net {
+    let st = client.sql(
+        "select (extract(epoch from ts) * 1000)::bigint as ms, temp_c from outdoor_temp" + " where ts >= to_timestamp(?::float8 / 1000) - interval '1 hour' and ts < to_timestamp(?::float8 / 1000) order by ts"
+    );
+    return client.query_as(db, st, [client.Value.integer(from_ms), client.Value.integer(to_ms)]);
+}
+
 export record Station {
     id: int;
     name: str;

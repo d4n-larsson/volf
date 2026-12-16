@@ -143,6 +143,7 @@ api.vo:forecast uses net, clock
 api.vo:heating_days uses net, clock
 api.vo:history uses net, clock
 api.vo:latest uses net
+api.vo:outdoor uses net, clock
 api.vo:price_list uses net, clock
 api.vo:string_days uses net
 api.vo:tariffs uses net
@@ -232,6 +233,7 @@ store.vo:test "priced splits the import cost as the bills do, peak grid fee in h
 store.vo:text_has pure
 strings.vo:per_day uses net
 strings.vo:strings_sql pure
+weather.vo:between uses net
 weather.vo:choose pure
 weather.vo:chosen_id pure
 weather.vo:fetch uses net("opendata-download-metobs.smhi.se")
