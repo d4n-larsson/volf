@@ -1,7 +1,14 @@
-# volf
+# <img src="web/public/icon.svg" width="40" alt=""> volf
 
 Collects data from a FoxESS H3 Smart inverter over Modbus TCP and 15-minute spot prices into
 PostgreSQL, and serves an API (volf, port 8090) and a dashboard (web, port 8080).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
+  <img src="docs/screenshot-light.png" alt="The dashboard's overview: solar, house, grid and battery now, the price, today's cost, the power flowing between them, and the cheapest hours">
+</picture>
+
+<sub>The overview, with example values.</sub>
 
 ## Run
 
