@@ -1,0 +1,31 @@
+# Energy per solar string per local day. The inverter counts energy only for all strings together,
+# so each string's is its power summed over the time to the next sample; a gap longer than max_gap_s
+# counts as max_gap_s (the power before a gap is not assumed to have lasted through it).
+import postgres.client;
+
+export record StringDay {
+    day: str;
+    pv1_kwh: float;
+    pv2_kwh: float;
+    pv3_kwh: float;
+    pv4_kwh: float;
+}
+
+fn strings_sql() -> str {
+    let sums = map(
+        [1, 2, 3, 4],
+        fn(n) => format("(sum(pv{}_w * dt) / 3600000.0)::float8 as pv{}_kwh", n, n)
+    );
+    return "select to_char((ts at time zone ?)::date, 'YYYY-MM-DD') as day, " + join(sums, ", ") + " from (select ts, pv1_w, pv2_w, pv3_w, pv4_w," + " least(extract(epoch from lead(ts) over (order by ts) - ts), ?::float8) as dt from samples" + " where ts >= ((now() at time zone ?)::date - ?::int + 1)::timestamp at time zone ?) s" + " where dt is not null group by 1 order by 1";
+}
+
+export fn per_day(
+    db: client.Database[uses net],
+    zone: str,
+    days: int,
+    max_gap_s: int
+) -> result[list[StringDay]] uses net {
+    let z = client.Value.text(zone);
+    let params = [z, client.Value.integer(max_gap_s), z, client.Value.integer(days), z];
+    return client.query_as(db, client.sql(strings_sql()), params);
+}

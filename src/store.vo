@@ -1,0 +1,392 @@
+# The samples in PostgreSQL: writing one, reading the latest, history in buckets and energy per day.
+import inverter;
+import peak;
+import postgres.client;
+import std.migrations;
+import std.option;
+import std.time;
+
+export record DbSettings {
+    host: str;
+    port: int;
+    name: str;
+    user: str;
+    password: str;
+    tls: bool;
+}
+
+# Energy and its cost per local day. The money counts the quarters with a known price only.
+export record Day {
+    day: str;
+    pv_kwh: float;
+    charge_kwh: float;
+    discharge_kwh: float;
+    export_kwh: float;
+    import_kwh: float;
+    load_kwh: float;
+    # What imported energy cost, in parts: each quarter's spot price, the supplier's markup
+    # (elhandelspåslag), energy tax (energiskatt), the grid's per-kWh fee (elnätets rörliga avgift)
+    # and VAT on all four.
+    spot_sek: float;
+    supplier_sek: float;
+    energy_tax_sek: float;
+    grid_fee_sek: float;
+    vat_sek: float;
+    # The sum of the five parts.
+    import_sek: float;
+    # The priced imported energy in höglasttid (peak.vo), charged grid_peak_fee.
+    peak_import_kwh: float;
+    # Exported energy at each quarter's spot price plus export_markup (no VAT for a private seller).
+    export_sek: float;
+    # import_sek - export_sek.
+    net_sek: float;
+    # Quarters with grid energy but no known price: left out of the money.
+    unpriced_quarters: int;
+    # Of the house's use, what came from the solar panels and the battery rather than the grid
+    # (per quarter hour: use minus purchase, when above 0, at most what solar and battery gave, so
+    # the counters' 0.1 kWh steps can't credit the sun in the dark), and of that what the battery gave.
+    self_kwh: float;
+    battery_used_kwh: float;
+    # What the house's use would have cost bought from the grid at each quarter's full price, and
+    # what was saved: that minus net_sek (export income counts as saved, grid power bought to
+    # charge the battery as spent).
+    without_sek: float;
+    saved_sek: float;
+}
+
+# What the database sums per day: energy, and the energy and spot money of the priced quarters.
+record DayRow {
+    day: str;
+    pv_kwh: float;
+    charge_kwh: float;
+    discharge_kwh: float;
+    export_kwh: float;
+    import_kwh: float;
+    load_kwh: float;
+    priced_import_kwh: float;
+    priced_peak_import_kwh: float;
+    priced_load_kwh: float;
+    priced_peak_load_kwh: float;
+    spot_load_sek: float;
+    self_kwh: float;
+    battery_used_kwh: float;
+    priced_export_kwh: float;
+    spot_import_sek: float;
+    spot_export_sek: float;
+    unpriced_quarters: int;
+}
+
+# What is paid per imported kWh on top of the spot price, before VAT, each part as it is named on
+# the bills, the VAT on imports, and what an exported kWh earns on top of the spot price. The grid
+# fee is grid_peak_fee in höglasttid, grid_fee otherwise (the same for a single-rate tariff).
+export record Tariff {
+    supplier_markup: float;
+    energy_tax: float;
+    grid_fee: float;
+    grid_peak_fee: float;
+    vat_percent: float;
+    export_markup: float;
+}
+
+# A day's money from its sums and the tariff.
+# What kwh bought from the grid costs (peak_kwh of it in höglasttid, spot_sek at the spot price).
+fn bought(kwh: float, peak_kwh: float, spot_sek: float, t: Tariff) -> float {
+    let grid = (kwh - peak_kwh) * t.grid_fee + peak_kwh * t.grid_peak_fee;
+    return (spot_sek + kwh * (t.supplier_markup + t.energy_tax) + grid) * (1.0 + t.vat_percent / 100.0);
+}
+
+fn priced(r: DayRow, t: Tariff) -> Day {
+    let supplier = r.priced_import_kwh * t.supplier_markup;
+    let tax = r.priced_import_kwh * t.energy_tax;
+    let grid = (r.priced_import_kwh - r.priced_peak_import_kwh) * t.grid_fee + r.priced_peak_import_kwh * t.grid_peak_fee;
+    let vat = (r.spot_import_sek + supplier + tax + grid) * t.vat_percent / 100.0;
+    let paid = r.spot_import_sek + supplier + tax + grid + vat;
+    let earned = r.spot_export_sek + r.priced_export_kwh * t.export_markup;
+    let without = bought(r.priced_load_kwh, r.priced_peak_load_kwh, r.spot_load_sek, t);
+    return new Day {
+        day: r.day,
+        pv_kwh: r.pv_kwh,
+        charge_kwh: r.charge_kwh,
+        discharge_kwh: r.discharge_kwh,
+        export_kwh: r.export_kwh,
+        import_kwh: r.import_kwh,
+        load_kwh: r.load_kwh,
+        spot_sek: r.spot_import_sek,
+        supplier_sek: supplier,
+        energy_tax_sek: tax,
+        grid_fee_sek: grid,
+        vat_sek: vat,
+        import_sek: paid,
+        peak_import_kwh: r.priced_peak_import_kwh,
+        export_sek: earned,
+        net_sek: paid - earned,
+        unpriced_quarters: r.unpriced_quarters,
+        self_kwh: r.self_kwh,
+        battery_used_kwh: r.battery_used_kwh,
+        without_sek: without,
+        saved_sek: without - (paid - earned)
+    };
+}
+
+const power_cols = "pv_w, pv1_w, pv2_w, pv3_w, pv4_w, grid_w, load_w, battery_w, soc";
+const float_cols = "battery_v, battery_a, bms_c, inverter_c, grid_v1, grid_v2, grid_v3, grid_hz";
+const counter_cols = "pv_kwh, charge_kwh, discharge_kwh, export_kwh, import_kwh, load_kwh";
+
+# Columns that earlier samples lack (NULL).
+const cell_cols = "cell_min_c, cell_max_c, soh";
+const all_cols = power_cols + ", " + float_cols + ", " + counter_cols + ", " + cell_cols;
+
+fn real_or_null(v: option.Option[float]) -> client.Value {
+    match v {
+        case some(x) {
+            return client.Value.real(x);
+        }
+        case none {
+            return client.Value.null;
+        }
+    }
+}
+
+fn int_or_null(v: option.Option[int]) -> client.Value {
+    match v {
+        case some(x) {
+            return client.Value.integer(x);
+        }
+        case none {
+            return client.Value.null;
+        }
+    }
+}
+
+fn names(cols: str) -> list[str] {
+    return split(cols, ", ");
+}
+
+export fn connect(s: DbSettings) -> result[client.Database[uses net]] uses net, entropy {
+    return client.connect(new client.Options {
+        host: s.host,
+        port: s.port,
+        database: s.name,
+        user: s.user,
+        password: s.password,
+        plain_text: not s.tls,
+        connect_ms: 10000,
+        statement_ms: 30000
+    });
+}
+
+export fn migrate(db: client.Database[uses net]) -> result[list[str]] uses net {
+    return client.migrate(db, migrations.named("volf"));
+}
+
+export fn insert(db: client.Database[uses net], s: inverter.Sample) -> result[void] uses net {
+    let marks = join(map(names(all_cols), fn(c) => "?"), ", ");
+    let params = [
+        client.Value.integer(s.pv_w),
+        client.Value.integer(s.pv1_w),
+        client.Value.integer(s.pv2_w),
+        client.Value.integer(s.pv3_w),
+        client.Value.integer(s.pv4_w),
+        client.Value.integer(s.grid_w),
+        client.Value.integer(s.load_w),
+        client.Value.integer(s.battery_w),
+        client.Value.integer(s.soc),
+        client.Value.real(s.battery_v),
+        client.Value.real(s.battery_a),
+        client.Value.real(s.bms_c),
+        client.Value.real(s.inverter_c),
+        client.Value.real(s.grid_v1),
+        client.Value.real(s.grid_v2),
+        client.Value.real(s.grid_v3),
+        client.Value.real(s.grid_hz),
+        client.Value.real(s.pv_kwh),
+        client.Value.real(s.charge_kwh),
+        client.Value.real(s.discharge_kwh),
+        client.Value.real(s.export_kwh),
+        client.Value.real(s.import_kwh),
+        client.Value.real(s.load_kwh),
+        real_or_null(s.cell_min_c),
+        real_or_null(s.cell_max_c),
+        int_or_null(s.soh)
+    ];
+    let st = client.sql("insert into samples (" + all_cols + ") values (" + marks + ")");
+    let _ = try client.exec(db, st, params);
+    return ok();
+}
+
+const ms_of_ts = "(extract(epoch from ts) * 1000)::bigint as ms, ";
+
+export fn latest(db: client.Database[uses net]) -> result[list[inverter.Sample]] uses net {
+    let st = client.sql("select " + ms_of_ts + all_cols + " from samples order by ts desc limit 1");
+    return client.query_as(db, st, new list[client.Value]);
+}
+
+# One step of history: the averages of a Sample's power and readings (the counters' last value),
+# and the lowest and highest reading of the four powers within the step.
+export record Step {
+    ms: int;
+    pv_w: int;
+    pv1_w: int;
+    pv2_w: int;
+    pv3_w: int;
+    pv4_w: int;
+    grid_w: int;
+    load_w: int;
+    battery_w: int;
+    soc: int;
+    battery_v: float;
+    battery_a: float;
+    bms_c: float;
+    inverter_c: float;
+    grid_v1: float;
+    grid_v2: float;
+    grid_v3: float;
+    grid_hz: float;
+    pv_kwh: float;
+    charge_kwh: float;
+    discharge_kwh: float;
+    export_kwh: float;
+    import_kwh: float;
+    load_kwh: float;
+    pv_min_w: int;
+    pv_max_w: int;
+    load_min_w: int;
+    load_max_w: int;
+    grid_min_w: int;
+    grid_max_w: int;
+    battery_min_w: int;
+    battery_max_w: int;
+    # The coolest and warmest cell within the step, and the lowest state of health.
+    cell_min_c: option.Option[float];
+    cell_max_c: option.Option[float];
+    soh: option.Option[int];
+}
+
+const ranged_cols = "pv_w, load_w, grid_w, battery_w";
+
+# The select list of history: averages of power and readings per bucket, the counters' last value,
+# and the four powers' extremes.
+export fn history_cols() -> str {
+    let p = map(names(power_cols), fn(c) => "avg(" + c + ")::int as " + c);
+    let f = map(names(float_cols), fn(c) => "avg(" + c + ")::float8 as " + c);
+    let k = map(names(counter_cols), fn(c) => "max(" + c + ") as " + c);
+    let base = map(names(ranged_cols), fn(c) => slice(c, 0, len(c) - 2));
+    let lo = map(base, fn(c) => "min(" + c + "_w) as " + c + "_min_w");
+    let hi = map(base, fn(c) => "max(" + c + "_w) as " + c + "_max_w");
+    let cells = "min(cell_min_c)::float8 as cell_min_c, max(cell_max_c)::float8 as cell_max_c, min(soh) as soh";
+    return "(extract(epoch from b) * 1000)::bigint as ms, " + join(p, ", ") + ", " + join(f, ", ") + ", " + join(k, ", ") + ", " + join(lo, ", ") + ", " + join(hi, ", ") + ", " + cells;
+}
+
+test "history_cols has an extreme per power" {
+    let cols = history_cols();
+    expect(text_has(cols, "min(grid_w) as grid_min_w"));
+    expect(text_has(cols, "max(battery_w) as battery_max_w"));
+    expect(text_has(cols, "avg(soc)::int as soc"));
+}
+
+fn text_has(s: str, part: str) -> bool {
+    return find(s, part) >= 0;
+}
+
+export fn history(
+    db: client.Database[uses net],
+    from_ms: int,
+    to_ms: int,
+    step_s: int
+) -> result[list[Step]] uses net {
+    let st = client.sql(
+        "select " + history_cols() + " from (select date_bin(make_interval(secs => ?::float8), ts, 'epoch'::timestamptz) as b, * from samples" + " where ts >= to_timestamp(?::float8 / 1000) and ts < to_timestamp(?::float8 / 1000)) s" + " group by b order by b"
+    );
+    let params = [
+        client.Value.integer(step_s),
+        client.Value.integer(from_ms),
+        client.Value.integer(to_ms)
+    ];
+    return client.query_as(db, st, params);
+}
+
+# The per-day query of energy: the counters' rise per quarter hour, summed per local day, with the
+# priced quarters' energy (in höglasttid apart) and spot money. Parameters: energy_params.
+fn energy_sql() -> str {
+    let cols = names(counter_cols);
+    let maxes = map(cols, fn(c) => "max(" + c + ") as " + c);
+    let rises = map(cols, fn(c) => c + " - lag(" + c + ") over w as " + c);
+    let sums = map(cols, fn(c) => "sum(d." + c + ")::float8 as " + c);
+    return "with q as (select date_bin('15 minutes', ts, 'epoch'::timestamptz) as q, " + join(maxes, ", ") + " from samples where ts >= (((now() at time zone ?)::date - ?::int + 1)::timestamp at time zone ?) - interval '1 hour'" + " group by 1)," + " d as (select q, (q at time zone ?) as lt, " + join(rises, ", ") + " from q window w as (order by q))" + " select to_char(d.lt::date, 'YYYY-MM-DD') as day, " + join(sums, ", ") + "," + " coalesce(sum(d.import_kwh) filter (where p.start is not null), 0)::float8 as priced_import_kwh," + " coalesce(sum(d.import_kwh) filter (where p.start is not null and " + peak.condition("d.lt") + "), 0)::float8 as priced_peak_import_kwh," + " coalesce(sum(d.load_kwh) filter (where p.start is not null), 0)::float8 as priced_load_kwh," + " coalesce(sum(d.load_kwh) filter (where p.start is not null and " + peak.condition("d.lt") + "), 0)::float8 as priced_peak_load_kwh," + " coalesce(sum(d.load_kwh * p.sek_per_kwh), 0)::float8 as spot_load_sek," + " coalesce(sum(least(greatest(d.load_kwh - d.import_kwh, 0), d.pv_kwh + d.discharge_kwh)), 0)::float8 as self_kwh," + " coalesce(sum(least(d.discharge_kwh, greatest(d.load_kwh - d.import_kwh, 0))), 0)::float8 as battery_used_kwh," + " coalesce(sum(d.export_kwh) filter (where p.start is not null), 0)::float8 as priced_export_kwh," + " coalesce(sum(d.import_kwh * p.sek_per_kwh), 0)::float8 as spot_import_sek," + " coalesce(sum(d.export_kwh * p.sek_per_kwh), 0)::float8 as spot_export_sek," + " (count(*) filter (where p.start is null and d.import_kwh + d.export_kwh > 0))::int as unpriced_quarters" + " from d left join prices p on p.start = d.q" + " where d.pv_kwh is not null and d.lt::date > (now() at time zone ?)::date - ?::int" + " group by 1 order by 1";
+}
+
+# energy_sql's parameters, in order; the holidays cover every year the days touch.
+fn energy_params(zone: str, days: int, now: int) -> result[list[client.Value]] {
+    let z = client.Value.text(zone);
+    let n = client.Value.integer(days);
+    let tz = try time.load_zone(zone);
+    let first = time.in_zone(tz, now - days * 86400000).year;
+    let holidays = client.text_list(peak.holidays_between(first, time.in_zone(tz, now).year));
+    return ok([z, n, z, z, holidays, holidays, z, n]);
+}
+
+# Energy and cost per day in zone for the last days days (today included), each quarter hour priced
+# at its own spot price and each day with the tariff tariff_of gives for it ("YYYY-MM-DD"); a
+# quarter without samples moves its energy into the next one that has some.
+export fn energy(
+    db: client.Database[uses net],
+    zone: str,
+    days: int,
+    tariff_of: fn(str) -> Tariff,
+    now: int
+) -> result[list[Day]] uses net {
+    let rows: list[DayRow] = try client.query_as(
+        db,
+        client.sql(energy_sql()),
+        try energy_params(zone, days, now)
+    );
+    return ok(map(rows, fn(r) => priced(r, tariff_of(r.day))));
+}
+
+test "priced splits the import cost as the bills do, peak grid fee in höglasttid" {
+    let r = new DayRow {
+        day: "2026-12-16",
+        pv_kwh: 0.0,
+        charge_kwh: 0.0,
+        discharge_kwh: 0.0,
+        export_kwh: 2.0,
+        import_kwh: 12.0,
+        load_kwh: 10.0,
+        priced_import_kwh: 10.0,
+        priced_peak_import_kwh: 4.0,
+        priced_load_kwh: 12.0,
+        priced_peak_load_kwh: 4.0,
+        spot_load_sek: 14.0,
+        self_kwh: 3.0,
+        battery_used_kwh: 1.0,
+        priced_export_kwh: 2.0,
+        spot_import_sek: 12.0,
+        spot_export_sek: 2.5,
+        unpriced_quarters: 1
+    };
+    let t = new Tariff {
+        supplier_markup: 0.05,
+        energy_tax: 0.4,
+        grid_fee: 0.25,
+        grid_peak_fee: 0.5,
+        vat_percent: 25.0,
+        export_markup: 0.1
+    };
+    let d = priced(r, t);
+    expect_eq(d.supplier_sek, 0.5);
+    expect_eq(d.energy_tax_sek, 4.0);
+    expect_eq(d.grid_fee_sek, 3.5);
+    expect_eq(d.vat_sek, 5.0);
+    expect_eq(d.import_sek, 25.0);
+    expect_eq(d.peak_import_kwh, 4.0);
+    expect_eq(d.export_sek, 2.7);
+    expect(abs(d.net_sek - 22.3) < 0.000000001);
+    # Without the system: (14 + 12 * 0.45 + 8 * 0.25 + 4 * 0.5) * 1.25 = 29.25 kr.
+    expect(abs(d.without_sek - 29.25) < 0.000000001);
+    expect(abs(d.saved_sek - 6.95) < 0.000000001);
+}
+
+export fn ping(db: client.Database[uses net]) -> result[void] uses net {
+    let _ = try client.query(db, client.sql("select 1"), new list[client.Value]);
+    return ok();
+}

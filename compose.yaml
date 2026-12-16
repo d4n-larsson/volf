@@ -1,0 +1,61 @@
+# volf, its database and the web client (http://HOST:8080). Put VOLF_INVERTER_HOST and VOLF_DB_PASSWORD in .env, then: docker compose up -d
+name: volf
+
+services:
+  db:
+    image: postgres:17.12
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: volf
+      POSTGRES_USER: volf
+      POSTGRES_PASSWORD: ${VOLF_DB_PASSWORD:?set in .env}
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "volf", "-d", "volf"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  volf:
+    build: .
+    restart: unless-stopped
+    environment:
+      VOLF_INVERTER_HOST: ${VOLF_INVERTER_HOST:?set in .env}
+      VOLF_POLL_S: ${VOLF_POLL_S:-10}
+      VOLF_DB_HOST: db
+      VOLF_PRICE_AREA: ${VOLF_PRICE_AREA:-SE3}
+      VOLF_SUPPLIER_MARKUP_SEK_PER_KWH: ${VOLF_SUPPLIER_MARKUP_SEK_PER_KWH:-0}
+      VOLF_ENERGY_TAX_SEK_PER_KWH: ${VOLF_ENERGY_TAX_SEK_PER_KWH:-0}
+      VOLF_GRID_FEE_SEK_PER_KWH: ${VOLF_GRID_FEE_SEK_PER_KWH:-0}
+      VOLF_GRID_TIME_TARIFF: ${VOLF_GRID_TIME_TARIFF:-false}
+      VOLF_GRID_PEAK_FEE_SEK_PER_KWH: ${VOLF_GRID_PEAK_FEE_SEK_PER_KWH:-0}
+      VOLF_EXPORT_MARKUP_SEK_PER_KWH: ${VOLF_EXPORT_MARKUP_SEK_PER_KWH:-0}
+      VOLF_VAT_PERCENT: ${VOLF_VAT_PERCENT:-0}
+      VOLF_SOLAR_LATITUDE: ${VOLF_SOLAR_LATITUDE:-0}
+      VOLF_SOLAR_LONGITUDE: ${VOLF_SOLAR_LONGITUDE:-0}
+      VOLF_SOLAR_PLANES: ${VOLF_SOLAR_PLANES:-}
+      VOLF_SOLAR_EFFICIENCY: ${VOLF_SOLAR_EFFICIENCY:-0.85}
+      VOLF_BATTERY_KWH: ${VOLF_BATTERY_KWH:-0}
+      VOLF_WEATHER_STATION: ${VOLF_WEATHER_STATION:-0}
+      VOLF_DB_PASSWORD: ${VOLF_DB_PASSWORD:?set in .env}
+    ports:
+      - "8090:8090"
+    depends_on:
+      db:
+        condition: service_healthy
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  web:
+    build: web
+    restart: unless-stopped
+    ports:
+      - "${VOLF_WEB_PORT:-8080}:8080"
+    depends_on:
+      - volf
+
+volumes:
+  data:

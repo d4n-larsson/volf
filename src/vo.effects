@@ -1,0 +1,243 @@
+# vo effects record: update with `vo effects --update`
+@postgres/client.vo:atomically uses E, F
+@postgres/client.vo:bytes_column pure
+@postgres/client.vo:close uses E
+@postgres/client.vo:closed_text pure
+@postgres/client.vo:connect uses net, entropy
+@postgres/client.vo:exec uses E
+@postgres/client.vo:fields_of pure
+@postgres/client.vo:float_column pure
+@postgres/client.vo:int_column pure
+@postgres/client.vo:int_list pure
+@postgres/client.vo:is_null pure
+@postgres/client.vo:kind_name pure
+@postgres/client.vo:migrate uses E
+@postgres/client.vo:migrate_to uses E
+@postgres/client.vo:migration_abort uses E
+@postgres/client.vo:migration_begin uses E
+@postgres/client.vo:migration_commit uses E
+@postgres/client.vo:migration_locked uses E
+@postgres/client.vo:migration_next uses E
+@postgres/client.vo:migration_noted uses E
+@postgres/client.vo:migration_number pure
+@postgres/client.vo:migration_rows uses E
+@postgres/client.vo:migration_status uses E
+@postgres/client.vo:migration_steps uses E
+@postgres/client.vo:migration_take uses E
+@postgres/client.vo:parse_sql pure
+@postgres/client.vo:query uses E
+@postgres/client.vo:query_as uses E
+@postgres/client.vo:roll_back uses E
+@postgres/client.vo:row_as pure
+@postgres/client.vo:run uses E
+@postgres/client.vo:shut uses E
+@postgres/client.vo:sql pure
+@postgres/client.vo:take_over uses E
+@postgres/client.vo:text_column pure
+@postgres/client.vo:text_list pure
+@postgres/client.vo:time_column pure
+@postgres/client.vo:transaction uses E, F
+@postgres/client.vo:value_column pure
+@postgres/client.vo:value_of pure
+@postgres/client.vo:wait_notification uses E
+@postgres/exchange.vo:line_of pure
+@postgres/exchange.vo:round_trip uses E
+@postgres/exchange.vo:script uses E
+@postgres/exchange.vo:take pure
+@postgres/link.vo:body_of uses E
+@postgres/link.vo:deliver uses E
+@postgres/link.vo:dial uses net
+@postgres/link.vo:ends_connection pure
+@postgres/link.vo:failed pure
+@postgres/link.vo:hang_up uses E
+@postgres/link.vo:receive uses E
+@postgres/link.vo:receive_idle uses E
+@postgres/link.vo:secure uses net
+@postgres/link.vo:test "std.tcp failures by name" pure
+@postgres/scram.vo:client_final pure
+@postgres/scram.vo:example pure
+@postgres/scram.vo:field pure
+@postgres/scram.vo:first_bare pure
+@postgres/scram.vo:pbkdf2 pure
+@postgres/scram.vo:test "the exchange of RFC 7677" pure
+@postgres/scram.vo:test "what the server may not send" pure
+@postgres/scram.vo:verify pure
+@postgres/signin.vo:answer pure
+@postgres/signin.vo:asked_for pure
+@postgres/signin.vo:body_text pure
+@postgres/signin.vo:nothing pure
+@postgres/signin.vo:offers_scram pure
+@postgres/signin.vo:other pure
+@postgres/signin.vo:sign_in uses E
+@postgres/signin.vo:test "ok before the server's proof is refused" pure
+@postgres/signin.vo:test "ready only after signing in" pure
+@postgres/signin.vo:test "sign-in methods other than SCRAM are refused" pure
+@postgres/statement.vo:after_blank pure
+@postgres/statement.vo:after_comment pure
+@postgres/statement.vo:after_dollar pure
+@postgres/statement.vo:after_quoted pure
+@postgres/statement.vo:after_text pure
+@postgres/statement.vo:is_name_byte pure
+@postgres/statement.vo:is_space pure
+@postgres/statement.vo:position_in pure
+@postgres/statement.vo:rewrite pure
+@postgres/statement.vo:source_position pure
+@postgres/statement.vo:test "?? is a literal ?" pure
+@postgres/statement.vo:test "a position in the sent text is found in the written text" pure
+@postgres/statement.vo:test "no parameters inside strings, names, comments and dollar quotes" pure
+@postgres/statement.vo:test "numbered parameters are refused" pure
+@postgres/statement.vo:test "one statement" pure
+@postgres/statement.vo:test "parameters are numbered in order" pure
+@postgres/statement.vo:test "text that ends early" pure
+@postgres/statement.vo:text_of pure
+@postgres/values.vo:array_of pure
+@postgres/values.vo:blob_of pure
+@postgres/values.vo:blob_text pure
+@postgres/values.vo:column_index pure
+@postgres/values.vo:is_at pure
+@postgres/values.vo:kind_of pure
+@postgres/values.vo:number pure
+@postgres/values.vo:test "bytea" pure
+@postgres/values.vo:test "dates and times" pure
+@postgres/values.vo:test "types to kinds" pure
+@postgres/values.vo:time_of pure
+@postgres/values.vo:time_part pure
+@postgres/wire.vo:auth_kind pure
+@postgres/wire.vo:auth_mechanisms pure
+@postgres/wire.vo:changed pure
+@postgres/wire.vo:columns pure
+@postgres/wire.vo:data_row pure
+@postgres/wire.vo:failure pure
+@postgres/wire.vo:failure_name pure
+@postgres/wire.vo:failure_text pure
+@postgres/wire.vo:message pure
+@postgres/wire.vo:notification pure
+@postgres/wire.vo:put16 pure
+@postgres/wire.vo:put32 pure
+@postgres/wire.vo:put_bytes pure
+@postgres/wire.vo:put_cstr pure
+@postgres/wire.vo:read16 pure
+@postgres/wire.vo:read32 pure
+@postgres/wire.vo:sasl_initial pure
+@postgres/wire.vo:sasl_response pure
+@postgres/wire.vo:simple_query pure
+@postgres/wire.vo:startup pure
+@postgres/wire.vo:statement pure
+@postgres/wire.vo:terminate pure
+@postgres/wire.vo:test "a notification" pure
+@postgres/wire.vo:test "a statement is five messages" pure
+@postgres/wire.vo:test "bytes and texts are appended" pure
+@postgres/wire.vo:test "failure names" pure
+@postgres/wire.vo:test "numbers" pure
+@postgres/wire.vo:test "reading an error, columns, a row and a tag" pure
+@postgres/wire.vo:test "the TLS request and the startup message" pure
+@postgres/wire.vo:text_at pure
+@postgres/wire.vo:text_end pure
+@postgres/wire.vo:tls_request pure
+api.vo:ahead_window pure
+api.vo:app pure
+api.vo:battery_health uses net
+api.vo:client_err pure
+api.vo:energy uses net, clock
+api.vo:forecast uses net, clock
+api.vo:heating_days uses net, clock
+api.vo:history uses net, clock
+api.vo:latest uses net
+api.vo:price_list uses net, clock
+api.vo:string_days uses net
+api.vo:tariffs uses net
+api.vo:test "history rejects a reversed window" uses net, clock
+api.vo:window pure
+battery.vo:health pure
+battery.vo:read uses net
+heating.vo:analyse pure
+heating.vo:fit pure
+heating.vo:read uses net
+heating.vo:test "the fit finds kWh per degree, and only from full days" pure
+inverter.vo:blocks pure
+inverter.vo:decode pure
+inverter.vo:kwh_at pure
+inverter.vo:poll uses net
+inverter.vo:read_registers uses net
+inverter.vo:s32_at pure
+inverter.vo:tenth pure
+inverter.vo:test "decode" pure
+inverter.vo:u32_at pure
+main.vo:collect uses console, net, clock
+main.vo:db_settings pure
+main.vo:main uses console, file.read("volf.json"), net, clock, env("VOLF_BATTERY_KWH", "VOLF_DB_HOST", "VOLF_DB_NAME", "VOLF_DB_PASSWORD", "VOLF_DB_PORT", "VOLF_DB_TLS", "VOLF_DB_USER", "VOLF_ENERGY_TAX_SEK_PER_KWH", "VOLF_EXPORT_MARKUP_SEK_PER_KWH", "VOLF_GRID_FEE_SEK_PER_KWH", "VOLF_GRID_PEAK_FEE_SEK_PER_KWH", "VOLF_GRID_TIME_TARIFF", "VOLF_INVERTER_HOST", "VOLF_INVERTER_PORT", "VOLF_INVERTER_UNIT", "VOLF_POLL_S", "VOLF_PRICE_AREA", "VOLF_SOLAR_EFFICIENCY", "VOLF_SOLAR_LATITUDE", "VOLF_SOLAR_LONGITUDE", "VOLF_SOLAR_PLANES", "VOLF_SUPPLIER_MARKUP_SEK_PER_KWH", "VOLF_TIMEZONE", "VOLF_VAT_PERCENT", "VOLF_WEATHER_STATION"), serve("0.0.0.0:8090"), entropy
+main.vo:open uses net, entropy
+main.vo:update_prices uses console, net, clock
+main.vo:update_weather uses console, net
+modbus.vo:frame pure
+modbus.vo:read_registers uses E
+modbus.vo:registers_of pure
+modbus.vo:s16 pure
+modbus.vo:s32 pure
+modbus.vo:test "frame and response round trip" pure
+peak.vo:at pure
+peak.vo:condition pure
+peak.vo:easter pure
+peak.vo:holidays pure
+peak.vo:holidays_between pure
+peak.vo:is_peak pure
+peak.vo:iso pure
+peak.vo:shifted pure
+peak.vo:test "easter for years whose Friday or Monday falls in March" pure
+peak.vo:test "is_peak agrees with the SQL on the edges" pure
+prices.vo:between uses net
+prices.vo:fetch uses net("www.elprisetjustnu.se")
+prices.vo:parse pure
+prices.vo:test "parse skips the fields it does not use" pure
+prices.vo:test "totals add the tariff, with the peak grid fee in höglasttid" pure
+prices.vo:test "url uses the zone's calendar day" pure
+prices.vo:update uses net
+prices.vo:url pure
+prices.vo:with_totals pure
+rates.vo:command uses net
+rates.vo:drop uses net
+rates.vo:known pure
+rates.vo:listing pure
+rates.vo:load uses net
+rates.vo:put uses net
+rates.vo:tariff_on pure
+rates.vo:test "a tariff takes each rate's value from its day on" pure
+rates.vo:value_on pure
+solar.vo:between uses net
+solar.vo:combine pure
+solar.vo:fetch uses net("api.open-meteo.com")
+solar.vo:parse_planes pure
+solar.vo:radiation pure
+solar.vo:radiation_of pure
+solar.vo:test "radiation belongs to the quarter before its time, and planes add up" pure
+solar.vo:update uses net
+solar.vo:url pure
+store.vo:bought pure
+store.vo:connect uses net, entropy
+store.vo:energy uses net
+store.vo:energy_params pure
+store.vo:energy_sql pure
+store.vo:history uses net
+store.vo:history_cols pure
+store.vo:insert uses net
+store.vo:int_or_null pure
+store.vo:latest uses net
+store.vo:migrate uses net
+store.vo:names pure
+store.vo:ping uses net
+store.vo:priced pure
+store.vo:real_or_null pure
+store.vo:test "history_cols has an extreme per power" pure
+store.vo:test "priced splits the import cost as the bills do, peak grid fee in höglasttid" pure
+store.vo:text_has pure
+strings.vo:per_day uses net
+strings.vo:strings_sql pure
+weather.vo:choose pure
+weather.vo:chosen_id pure
+weather.vo:fetch uses net("opendata-download-metobs.smhi.se")
+weather.vo:find_station uses net
+weather.vo:km pure
+weather.vo:readings pure
+weather.vo:test "readings skip values that are not numbers" pure
+weather.vo:test "the nearest active station, or the one asked for" pure
+weather.vo:update uses net

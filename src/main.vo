@@ -1,0 +1,249 @@
+# volf: collects samples from a FoxESS H3 Smart inverter over Modbus TCP, and spot prices per quarter
+# hour (prices.vo), into PostgreSQL and serves them to web clients (api.vo).
+#   vo run main.vo            migrate, then poll every poll_s seconds (prices hourly) and serve on 0.0.0.0:8090
+#   vo run main.vo -- probe   read the inverter once and print the sample (no database)
+#   vo run main.vo -- rates   the dated rates; `rate NAME YYYY-MM-DD VALUE` sets one (rates.vo)
+# Settings: volf.json beside where it starts, each field overridden by VOLF_FIELD in the environment
+# (VOLF_INVERTER_HOST, VOLF_DB_PASSWORD, ...).
+import api;
+import inverter;
+import prices;
+import rates;
+import solar;
+import std.json;
+import std.option;
+import std.time;
+import std.web;
+import store;
+import weather;
+
+const listen = "0.0.0.0:8090";
+
+effects Config = file.read("volf.json"), env("VOLF_BATTERY_KWH", "VOLF_DB_HOST", "VOLF_DB_NAME", "VOLF_DB_PASSWORD", "VOLF_DB_PORT", "VOLF_DB_TLS", "VOLF_DB_USER", "VOLF_ENERGY_TAX_SEK_PER_KWH", "VOLF_EXPORT_MARKUP_SEK_PER_KWH", "VOLF_GRID_FEE_SEK_PER_KWH", "VOLF_GRID_PEAK_FEE_SEK_PER_KWH", "VOLF_GRID_TIME_TARIFF", "VOLF_INVERTER_HOST", "VOLF_INVERTER_PORT", "VOLF_INVERTER_UNIT", "VOLF_POLL_S", "VOLF_PRICE_AREA", "VOLF_SOLAR_EFFICIENCY", "VOLF_SOLAR_LATITUDE", "VOLF_SOLAR_LONGITUDE", "VOLF_SOLAR_PLANES", "VOLF_SUPPLIER_MARKUP_SEK_PER_KWH", "VOLF_TIMEZONE", "VOLF_VAT_PERCENT", "VOLF_WEATHER_STATION");
+
+record Settings {
+    @size(1, 253)
+    inverter_host: str;
+    @default(502)
+    @range(1, 65535)
+    inverter_port: int;
+    @default(247)
+    @range(0, 255)
+    inverter_unit: int;
+    @default(10)
+    @range(1, 3600)
+    poll_s: int;
+    @default("localhost")
+    db_host: str;
+    @default(5432)
+    @range(1, 65535)
+    db_port: int;
+    @default("volf")
+    db_name: str;
+    @default("volf")
+    db_user: str;
+    @default("")
+    db_password: str;
+    @default(false)
+    db_tls: bool;
+    # The solar forecast (solar.vo): where the panels are (a rounded position is enough: it is sent
+    # to Open-Meteo), each string's planes as "tilt:azimuth:kwp" separated by commas (azimuth 0 is
+    # south, -90 east, 90 west; "" turns the forecast off), and the share of the panels' rating that
+    # reaches the inverter: raise or lower it when the forecast is steadily under or over.
+    @default(0.0)
+    @range(-90.0, 90.0)
+    solar_latitude: float;
+    @default(0.0)
+    @range(-180.0, 180.0)
+    solar_longitude: float;
+    @default("")
+    solar_planes: str;
+    @default(0.85)
+    @range(0.1, 1.5)
+    solar_efficiency: float;
+    # The SMHI station for the outdoor temperature (weather.vo): 0 picks the active one nearest
+    # solar_latitude/solar_longitude, worked out here (the position is not sent).
+    @default(0)
+    weather_station: int;
+    # The battery's usable capacity in kWh, for its cycles (0: not shown).
+    @default(0.0)
+    battery_kwh: float;
+    # The zone whose days /api/energy counts, and whose calendar names the price files.
+    @default("Europe/Stockholm")
+    timezone: str;
+    # The bidding area of the spot prices (Stockholm is SE3).
+    @default("SE3")
+    @pattern("SE[1-4]")
+    price_area: str;
+    # SEK per imported kWh on top of the spot price, each before VAT, as the bills name them:
+    # the supplier's markup (elhandelspåslag), energy tax (energiskatt) and the grid's per-kWh fee
+    # (elnätets rörliga avgift).
+    @default(0.0)
+    supplier_markup_sek_per_kwh: float;
+    @default(0.0)
+    energy_tax_sek_per_kwh: float;
+    # With grid_time_tariff the grid fee is grid_peak_fee in höglasttid (peak.vo) and grid_fee the
+    # rest of the time (övrig tid).
+    @default(0.0)
+    grid_fee_sek_per_kwh: float;
+    @default(false)
+    grid_time_tariff: bool;
+    @default(0.0)
+    grid_peak_fee_sek_per_kwh: float;
+    # SEK per exported kWh on top of the spot price: the grid owner's and supplier's compensation.
+    @default(0.0)
+    export_markup_sek_per_kwh: float;
+    # VAT on imports (moms), in percent, on the spot price and all three parts above (25 in Sweden;
+    # 0 shows the cost before VAT).
+    @default(0.0)
+    @range(0.0, 100.0)
+    vat_percent: float;
+}
+
+fn db_settings(s: Settings) -> store.DbSettings {
+    return new store.DbSettings {
+        host: s.db_host,
+        port: s.db_port,
+        name: s.db_name,
+        user: s.db_user,
+        password: s.db_password,
+        tls: s.db_tls
+    };
+}
+
+fn open(s: Settings) -> result[api.Ctx] uses net, entropy {
+    let t = new store.Tariff {
+        supplier_markup: s.supplier_markup_sek_per_kwh,
+        energy_tax: s.energy_tax_sek_per_kwh,
+        grid_fee: s.grid_fee_sek_per_kwh,
+        grid_peak_fee: s.grid_peak_fee_sek_per_kwh,
+        vat_percent: s.vat_percent,
+        export_markup: s.export_markup_sek_per_kwh
+    };
+    return ok(new api.Ctx {
+        db: try store.connect(db_settings(s)),
+        zone: s.timezone,
+        tariff: t,
+        time_tariff: s.grid_time_tariff,
+        poll_s: s.poll_s,
+        battery_kwh: s.battery_kwh
+    });
+}
+
+const hour_ms = 3600000;
+
+# Fetches today's and tomorrow's prices, and the solar forecast when there are planes: when the next
+# fetch is due (an hour on, five minutes after a failure, which is logged).
+fn update_prices(c: api.Ctx, s: Settings, planes: list[solar.Plane]) -> int
+    uses console, net, clock {
+    let now = now_ms();
+    var due = now + hour_ms;
+    match prices.update(c.db, s.price_area, s.timezone, now) {
+        case ok(_) {
+        }
+        case err(e) {
+            eprint("prices: " + e);
+            set due = now + hour_ms / 12;
+        }
+    }
+    if len(planes) == 0 {
+        return due;
+    }
+    match solar.update(c.db, s.solar_latitude, s.solar_longitude, planes, s.solar_efficiency) {
+        case ok(_) {
+        }
+        case err(e) {
+            eprint("solar forecast: " + e);
+            set due = now + hour_ms / 12;
+        }
+    }
+    return due;
+}
+
+# Stores the latest outdoor temperatures: the station (found the first time; none when there is
+# neither a station nor a position, or SMHI could not be reached, which is logged).
+fn update_weather(
+    c: api.Ctx,
+    s: Settings,
+    known: option.Option[weather.Station]
+) -> option.Option[weather.Station] uses console, net {
+    var station = known;
+    if not option.is_some(station) {
+        if s.weather_station == 0 and s.solar_latitude == 0.0 and s.solar_longitude == 0.0 {
+            return station;
+        }
+        match weather.find_station(s.solar_latitude, s.solar_longitude, s.weather_station) {
+            case ok(found) {
+                print("weather: SMHI station " + str(found.id) + " " + found.name);
+                set station = option.Option.some(found);
+            }
+            case err(e) {
+                eprint("weather: " + e);
+                return station;
+            }
+        }
+    }
+    match station {
+        case some(st) {
+            match weather.update(c.db, st) {
+                case ok(_) {
+                }
+                case err(e) {
+                    eprint("weather: " + e);
+                }
+            }
+        }
+        case none {
+        }
+    }
+    return station;
+}
+
+# Polls forever. An inverter failure is logged and retried next round; a database failure ends the
+# loop, and the server starts it again with a new connection.
+fn collect(c: api.Ctx, s: Settings, planes: list[solar.Plane]) -> result[void]
+    uses console, net, clock {
+    var prices_due = 0;
+    var station: option.Option[weather.Station] = option.Option.none;
+    while true {
+        if now_ms() >= prices_due {
+            set prices_due = update_prices(c, s, planes);
+            set station = update_weather(c, s, station);
+        }
+        match inverter.poll(s.inverter_host, s.inverter_port, s.inverter_unit) {
+            case ok(sample) {
+                try store.insert(c.db, sample);
+            }
+            case err(e) {
+                eprint("inverter: " + e);
+            }
+        }
+        time.sleep(s.poll_s * 1000);
+    }
+}
+
+fn main() -> result[void] uses console, net, clock, serve(listen), entropy, Config {
+    let s: Settings = try web.load_settings("volf.json", "VOLF");
+    if len(args()) > 0 and args()[0] == "probe" {
+        let sample = try inverter.poll(s.inverter_host, s.inverter_port, s.inverter_unit);
+        print(try json.write_json_pretty(json.to_json(sample)));
+        return ok();
+    }
+    let planes = try solar.parse_planes(s.solar_planes);
+    let ctx = try open(s);
+    for name in try store.migrate(ctx.db) {
+        print("migrated " + name);
+    }
+    if len(args()) > 0 {
+        print(try rates.command(ctx.db, args()));
+        return ok();
+    }
+    print("volf on " + listen + ", polling " + s.inverter_host + " every " + str(s.poll_s) + " s");
+    return web.serve_app_background(
+        listen,
+        4,
+        fn() => open(s),
+        api.app(),
+        fn(c) => collect(c, s, planes)
+    );
+}

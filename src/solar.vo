@@ -1,0 +1,170 @@
+# Solar forecast per quarter hour from Open-Meteo's radiation forecast on tilted panels (free, no
+# key): each plane's power is the radiation on it (W/m²) times its peak power (kWp) times an
+# efficiency that covers losses and soiling; the forecast is the sum. Fetched hourly for today and
+# tomorrow into the table solar_forecast.
+import postgres.client;
+import std.http;
+import std.json;
+import std.time;
+
+const host = "api.open-meteo.com";
+
+# A set of panels on one string: tilt from horizontal and azimuth (0 south, -90 east, 90 west), in
+# degrees, and peak power in kWp.
+export record Plane {
+    tilt: float;
+    azimuth: float;
+    kwp: float;
+}
+
+# Planes from "tilt:azimuth:kwp" entries separated by commas ("" is none).
+#     parse_planes("35:-10:4.5, 35:80:2") == ok([new Plane { tilt: 35.0, azimuth: -10.0, kwp: 4.5 }, new Plane { tilt: 35.0, azimuth: 80.0, kwp: 2.0 }]) is true
+export fn parse_planes(text: str) -> result[list[Plane]] {
+    let planes = new list[Plane];
+    if trim(text) == "" {
+        return ok(planes);
+    }
+    for entry in split(text, ",") {
+        let parts = split(trim(entry), ":");
+        if len(parts) != 3 {
+            return err("solar planes: write tilt:azimuth:kwp, not " + trim(entry));
+        }
+        let p = new Plane {
+            tilt: try parse_float(parts[0]),
+            azimuth: try parse_float(parts[1]),
+            kwp: try parse_float(parts[2])
+        };
+        if p.tilt < 0.0 or p.tilt > 90.0 or p.azimuth < -180.0 or p.azimuth > 180.0 or p.kwp <= 0.0 {
+            return err(
+                "solar planes: tilt 0 to 90, azimuth -180 to 180, kwp above 0, not " + trim(entry)
+            );
+        }
+        push(planes, p);
+    }
+    return ok(planes);
+}
+
+#     url(59.3, 18.1, new Plane { tilt: 35.0, azimuth: 0.0, kwp: 4.0 }) is "https://api.open-meteo.com/v1/forecast?latitude=59.3&longitude=18.1&minutely_15=global_tilted_irradiance&tilt=35.0&azimuth=0.0&forecast_days=2&timezone=UTC"
+export fn url(latitude: float, longitude: float, p: Plane) -> str {
+    return format(
+        "https://{}/v1/forecast?latitude={}&longitude={}&minutely_15=global_tilted_irradiance&tilt={}&azimuth={}&forecast_days=2&timezone=UTC",
+        host,
+        str(latitude),
+        str(longitude),
+        str(p.tilt),
+        str(p.azimuth)
+    );
+}
+
+record Quarters {
+    time: list[str];
+    global_tilted_irradiance: list[float];
+}
+
+record Answer {
+    minutely_15: Quarters;
+}
+
+# One quarter hour of forecast: its start and the expected power.
+export record Forecast {
+    ms: int;
+    pv_w: float;
+}
+
+# The radiation per quarter start in an answer. A value is the mean of the 15 minutes before its
+# time, so it belongs to the quarter that starts 15 minutes earlier; missing values count as 0.
+export fn radiation(text: str) -> result[map[int, float]] {
+    let a: Answer = try json.from_json_lenient(try json.parse_json(text));
+    let out = new map[int, float];
+    let q = a.minutely_15;
+    if len(q.time) != len(q.global_tilted_irradiance) {
+        return err("open-meteo: times and values differ in number");
+    }
+    for i, t in q.time {
+        let end = try time.parse_time(t + ":00Z");
+        set out[end - 900000] = q.global_tilted_irradiance[i];
+    }
+    return ok(out);
+}
+
+# The forecast from each plane's radiation (in the same order as planes), times efficiency.
+export fn combine(
+    planes: list[Plane],
+    radiations: list[map[int, float]],
+    efficiency: float
+) -> list[Forecast] {
+    let total = new map[int, float];
+    for i, p in planes {
+        for ms, w_m2 in radiations[i] {
+            set total[ms] = get_or(total, ms, 0.0) + w_m2 * p.kwp * efficiency;
+        }
+    }
+    let starts = keys(total);
+    sort(starts);
+    return map(starts, fn(ms) => new Forecast { ms: ms, pv_w: total[ms] });
+}
+
+fn fetch(address: str) -> result[map[int, float]] uses net(host) {
+    let r = try http.get(address);
+    if r.status != 200 {
+        return err("open-meteo: status " + str(r.status));
+    }
+    return radiation(r.body);
+}
+
+# Fetches the forecast for the planes at a place and stores it: how many quarters were stored.
+export fn update(
+    db: client.Database[uses net],
+    latitude: float,
+    longitude: float,
+    planes: list[Plane],
+    efficiency: float
+) -> result[int] uses net {
+    let radiations = new list[map[int, float]];
+    for p in planes {
+        push(radiations, try fetch(url(latitude, longitude, p)));
+    }
+    let found = combine(planes, radiations, efficiency);
+    for f in found {
+        let st = client.sql(
+            "insert into solar_forecast (start, pv_w) values (to_timestamp(?::float8 / 1000), ?)" + " on conflict (start) do update set pv_w = excluded.pv_w"
+        );
+        let _ = try client.exec(db, st, [client.Value.integer(f.ms), client.Value.real(f.pv_w)]);
+    }
+    return ok(len(found));
+}
+
+export fn between(db: client.Database[uses net], from_ms: int, to_ms: int) -> result[list[Forecast]]
+    uses net {
+    let st = client.sql(
+        "select (extract(epoch from start) * 1000)::bigint as ms, pv_w from solar_forecast" + " where start >= to_timestamp(?::float8 / 1000) - interval '15 minutes' and start < to_timestamp(?::float8 / 1000) order by start"
+    );
+    return client.query_as(db, st, [client.Value.integer(from_ms), client.Value.integer(to_ms)]);
+}
+
+test "radiation belongs to the quarter before its time, and planes add up" {
+    let text = "{\"minutely_15\": {\"time\": [\"2026-12-17T10:00\", \"2026-12-17T10:15\"], \"global_tilted_irradiance\": [40.0, 80.0]}}";
+    let r = map_err(radiation(text), fn(m) => m);
+    expect_eq(r, ok(radiation_of([1797501600000 - 900000, 1797501600000], [40.0, 80.0])));
+    let planes = [
+        new Plane { tilt: 35.0, azimuth: 0.0, kwp: 4.0 },
+        new Plane { tilt: 35.0, azimuth: 90.0, kwp: 2.0 }
+    ];
+    let a = radiation_of([0, 900000], [100.0, 200.0]);
+    let b = radiation_of([0, 900000], [50.0, 0.0]);
+    expect_eq(combine(planes, [a, b], 0.5), [
+        new Forecast { ms: 0, pv_w: 250.0 },
+        new Forecast { ms: 900000, pv_w: 400.0 }
+    ]);
+    expect(parse_planes("35:0") != ok(new list[Plane]));
+    expect(parse_planes("95:0:4") != ok(new list[Plane]));
+    expect_eq(parse_planes(" "), ok(new list[Plane]));
+}
+
+fn radiation_of(starts: list[int], values: list[float]) -> map[int, float] {
+    let m = new map[int, float];
+    for i, ms in starts {
+        set m[ms] = values[i];
+    }
+    return m;
+}

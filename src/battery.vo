@@ -1,0 +1,96 @@
+# The battery's health: efficiency (energy out per energy in, over its whole life), cycles (energy
+# in per capacity), the state of health it reports, and its cells' temperature and its charge per
+# local day.
+import postgres.client;
+import std.option;
+
+# A day's coolest and warmest cell (none before volf read them) and lowest and highest charge.
+export record BatteryDay {
+    day: str;
+    temp_min: option.Option[float];
+    temp_max: option.Option[float];
+    soc_min: int;
+    soc_max: int;
+}
+
+export record Health {
+    charge_kwh: float;
+    discharge_kwh: float;
+    # discharge_kwh / charge_kwh (0 before anything was charged). Includes the battery's own use.
+    efficiency: float;
+    # The usable capacity from the settings; 0 when it is not set, and cycles is then 0.
+    capacity_kwh: float;
+    cycles: float;
+    # The state of health (%) the battery reports, from the newest sample that has it.
+    soh: option.Option[int];
+    days: list[BatteryDay];
+}
+
+record Totals {
+    charge_kwh: float;
+    discharge_kwh: float;
+    soh: option.Option[int];
+}
+
+#     health(200.0, 178.0, 10.0, option.Option.none, new list[BatteryDay]).cycles is 20.0
+#     health(200.0, 178.0, 0.0, option.Option.none, new list[BatteryDay]).cycles is 0.0
+export fn health(
+    charged: float,
+    discharged: float,
+    capacity: float,
+    soh: option.Option[int],
+    days: list[BatteryDay]
+) -> Health {
+    var efficiency = 0.0;
+    if charged > 0.0 {
+        set efficiency = discharged / charged;
+    }
+    var cycles = 0.0;
+    if capacity > 0.0 {
+        set cycles = charged / capacity;
+    }
+    return new Health {
+        charge_kwh: charged,
+        discharge_kwh: discharged,
+        efficiency: efficiency,
+        capacity_kwh: capacity,
+        cycles: cycles,
+        soh: soh,
+        days: days
+    };
+}
+
+export fn read(
+    db: client.Database[uses net],
+    zone: str,
+    days: int,
+    capacity: float
+) -> result[Health] uses net {
+    let latest: list[Totals] = try client.query_as(
+        db,
+        client.sql(
+            "select charge_kwh, discharge_kwh," + " (select soh from samples where soh is not null order by ts desc limit 1) as soh" + " from samples order by ts desc limit 1"
+        ),
+        new list[client.Value]
+    );
+    let z = client.Value.text(zone);
+    let st = client.sql(
+        "select to_char((ts at time zone ?)::date, 'YYYY-MM-DD') as day, min(cell_min_c)::float8 as temp_min," + " max(cell_max_c)::float8 as temp_max, min(soc) as soc_min, max(soc) as soc_max" + " from samples where ts >= ((now() at time zone ?)::date - ?::int + 1)::timestamp at time zone ?" + " group by 1 order by 1"
+    );
+    let per_day: list[BatteryDay] = try client.query_as(db, st, [
+        z,
+        z,
+        client.Value.integer(days),
+        z
+    ]);
+    if len(latest) == 0 {
+        return ok(health(0.0, 0.0, capacity, option.Option.none, per_day));
+    }
+    return ok(health(
+        latest[0].charge_kwh,
+        latest[0].discharge_kwh,
+        capacity,
+        latest[0].soh,
+        per_day
+    ));
+}

@@ -1,0 +1,141 @@
+# Rates with the day they apply from: what is paid per kWh on top of the spot price, and VAT.
+# A day is priced with each rate's latest value from that day or before; before a rate's first
+# dated value the setting (store.Tariff from main.vo) applies. Kept in the table rates and set
+# from the command line:
+#   volf rates                          every dated rate
+#   volf rate NAME YYYY-MM-DD VALUE     NAME applies VALUE from that day (kr/kWh before VAT; VAT in %)
+#   volf rate remove NAME YYYY-MM-DD    drops that value
+import postgres.client;
+import store;
+
+export record Rate {
+    name: str;
+    valid_from: str;
+    value: float;
+}
+
+export const names_text = "supplier_markup, energy_tax, grid_fee, grid_peak_fee, vat_percent, export_markup";
+
+fn known(name: str) -> bool {
+    for n in split(names_text, ", ") {
+        if n == name {
+            return true;
+        }
+    }
+    return false;
+}
+
+# The value of name on day: the latest rate from day or before, else fallback.
+#     value_on([new Rate { name: "grid_fee", valid_from: "2027-01-01", value: 0.26 }], "grid_fee", "2027-01-01", 0.25) is 0.26
+#     value_on([new Rate { name: "grid_fee", valid_from: "2027-01-01", value: 0.26 }], "grid_fee", "2026-12-31", 0.25) is 0.25
+export fn value_on(rates: list[Rate], name: str, day: str, fallback: float) -> float {
+    var value = fallback;
+    var from = "";
+    for r in rates {
+        if r.name == name and r.valid_from <= day and r.valid_from >= from {
+            set value = r.value;
+            set from = r.valid_from;
+        }
+    }
+    return value;
+}
+
+# The tariff on day. Without a time tariff the peak grid fee is the grid fee of that day.
+export fn tariff_on(
+    base: store.Tariff,
+    time_tariff: bool,
+    rates: list[Rate],
+    day: str
+) -> store.Tariff {
+    let grid = value_on(rates, "grid_fee", day, base.grid_fee);
+    var peak = grid;
+    if time_tariff {
+        set peak = value_on(rates, "grid_peak_fee", day, base.grid_peak_fee);
+    }
+    return new store.Tariff {
+        supplier_markup: value_on(rates, "supplier_markup", day, base.supplier_markup),
+        energy_tax: value_on(rates, "energy_tax", day, base.energy_tax),
+        grid_fee: grid,
+        grid_peak_fee: peak,
+        vat_percent: value_on(rates, "vat_percent", day, base.vat_percent),
+        export_markup: value_on(rates, "export_markup", day, base.export_markup)
+    };
+}
+
+export fn load(db: client.Database[uses net]) -> result[list[Rate]] uses net {
+    let st = client.sql(
+        "select name, to_char(valid_from, 'YYYY-MM-DD') as valid_from, value from rates order by name, valid_from"
+    );
+    return client.query_as(db, st, new list[client.Value]);
+}
+
+fn put(db: client.Database[uses net], name: str, day: str, value: float) -> result[void] uses net {
+    let st = client.sql(
+        "insert into rates (name, valid_from, value) values (?, ?::date, ?)" + " on conflict (name, valid_from) do update set value = excluded.value"
+    );
+    let _ = try client.exec(db, st, [
+        client.Value.text(name),
+        client.Value.text(day),
+        client.Value.real(value)
+    ]);
+    return ok();
+}
+
+fn drop(db: client.Database[uses net], name: str, day: str) -> result[int] uses net {
+    let st = client.sql("delete from rates where name = ? and valid_from = ?::date");
+    let done = try client.exec(db, st, [client.Value.text(name), client.Value.text(day)]);
+    return ok(done.changed);
+}
+
+fn listing(rates: list[Rate]) -> str {
+    if len(rates) == 0 {
+        return "no dated rates: the settings apply";
+    }
+    return join(
+        map(rates, fn(r) => format("{:<16} from {}  {}", r.name, r.valid_from, str(r.value))),
+        "\n"
+    );
+}
+
+# A command's answer, or err with how to use it.
+export fn command(db: client.Database[uses net], words: list[str]) -> result[str] uses net {
+    let usage = "usage: rates | rate NAME YYYY-MM-DD VALUE | rate remove NAME YYYY-MM-DD; NAME is one of " + names_text;
+    if len(words) == 1 and words[0] == "rates" {
+        return ok(listing(try load(db)));
+    }
+    if len(words) == 4 and words[0] == "rate" and words[1] == "remove" and known(words[2]) {
+        let n = try drop(db, words[2], words[3]);
+        return ok(format("removed {} rate(s)", n));
+    }
+    if len(words) == 4 and words[0] == "rate" and known(words[1]) {
+        let value = try map_err(parse_float(words[3]), fn(m) => usage);
+        try put(db, words[1], words[2], value);
+        return ok(listing(try load(db)));
+    }
+    return err(usage);
+}
+
+test "a tariff takes each rate's value from its day on" {
+    let base = new store.Tariff {
+        supplier_markup: 0.05,
+        energy_tax: 0.36,
+        grid_fee: 0.25,
+        grid_peak_fee: 0.6,
+        vat_percent: 25.0,
+        export_markup: 0.0
+    };
+    let rates = [
+        new Rate { name: "energy_tax", valid_from: "2027-01-01", value: 0.362 },
+        new Rate { name: "grid_peak_fee", valid_from: "2027-01-01", value: 0.64 },
+        new Rate { name: "grid_peak_fee", valid_from: "2028-01-01", value: 0.7 }
+    ];
+    let dec = tariff_on(base, true, rates, "2026-12-31");
+    expect_eq(dec.energy_tax, 0.36);
+    expect_eq(dec.grid_peak_fee, 0.6);
+    let jan = tariff_on(base, true, rates, "2027-01-01");
+    expect_eq(jan.energy_tax, 0.362);
+    expect_eq(jan.grid_peak_fee, 0.64);
+    expect_eq(jan.grid_fee, 0.25);
+    expect_eq(tariff_on(base, true, rates, "2028-06-01").grid_peak_fee, 0.7);
+    expect_eq(tariff_on(base, false, rates, "2027-01-01").grid_peak_fee, 0.25);
+}

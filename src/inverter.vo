@@ -1,0 +1,164 @@
+# FoxESS H3 Smart over Modbus TCP: which registers to read and what they mean.
+# All holding registers (function 3); 32-bit values have the high word at the lower address.
+# Sources: evcc template fox-ess-h3-smart.yaml, nathanmarlor/foxess_modbus entity_descriptions.py.
+# Compare `volf probe` with FoxCloud before trusting a value; fix the address or scale here.
+import modbus;
+import std.option;
+import std.tcp;
+
+# One reading of the inverter. Power in W, energy counters (lifetime) in kWh.
+export record Sample {
+    # Epoch milliseconds (set by the database when read back; 0 before it is stored).
+    ms: int;
+    pv_w: int;
+    pv1_w: int;
+    pv2_w: int;
+    pv3_w: int;
+    pv4_w: int;
+    # Positive: importing from the grid; negative: exporting.
+    grid_w: int;
+    load_w: int;
+    # Positive: battery discharging; negative: charging.
+    battery_w: int;
+    soc: int;
+    battery_v: float;
+    battery_a: float;
+    # The battery's control board (BMS), warmer than its cells.
+    bms_c: float;
+    inverter_c: float;
+    grid_v1: float;
+    grid_v2: float;
+    grid_v3: float;
+    grid_hz: float;
+    pv_kwh: float;
+    charge_kwh: float;
+    discharge_kwh: float;
+    export_kwh: float;
+    import_kwh: float;
+    load_kwh: float;
+    # The coolest and warmest battery cell and the battery's state of health (%), as its BMS
+    # reports them (none in samples stored before volf read them).
+    cell_min_c: option.Option[float];
+    cell_max_c: option.Option[float];
+    soh: option.Option[int];
+}
+
+# The blocks read each poll: first address and register count. Kept small and gap-free, since
+# some firmware answers an exception for a read spanning unmapped registers.
+export fn blocks() -> list[list[int]] {
+    return [[37609, 16], [38814, 2], [39123, 3], [39139, 3], [39225, 14], [39279, 8], [39601, 30]];
+}
+
+fn s32_at(r: map[int, int], a: int) -> int {
+    return modbus.s32(r[a], r[a + 1]);
+}
+
+fn u32_at(r: map[int, int], a: int) -> int {
+    return r[a] * 65536 + r[a + 1];
+}
+
+fn tenth(n: int) -> float {
+    return float(n) / 10.0;
+}
+
+fn kwh_at(r: map[int, int], a: int) -> float {
+    return float(u32_at(r, a)) / 100.0;
+}
+
+# A sample from the registers read (address to raw 16-bit value).
+export fn decode(r: map[int, int]) -> Sample {
+    let pv1 = s32_at(r, 39279);
+    let pv2 = s32_at(r, 39281);
+    let pv3 = s32_at(r, 39283);
+    let pv4 = s32_at(r, 39285);
+    return new Sample {
+        ms: 0,
+        pv_w: pv1 + pv2 + pv3 + pv4,
+        pv1_w: pv1,
+        pv2_w: pv2,
+        pv3_w: pv3,
+        pv4_w: pv4,
+        grid_w: -(s32_at(r, 38814) / 10),
+        load_w: s32_at(r, 39225),
+        battery_w: s32_at(r, 39237),
+        soc: modbus.s16(r[37612]),
+        battery_v: tenth(r[37609]),
+        battery_a: tenth(modbus.s16(r[37610])),
+        bms_c: tenth(modbus.s16(r[37611])),
+        inverter_c: tenth(modbus.s16(r[39141])),
+        grid_v1: tenth(r[39123]),
+        grid_v2: tenth(r[39124]),
+        grid_v3: tenth(r[39125]),
+        grid_hz: float(r[39139]) / 100.0,
+        pv_kwh: kwh_at(r, 39601),
+        charge_kwh: kwh_at(r, 39605),
+        discharge_kwh: kwh_at(r, 39609),
+        export_kwh: kwh_at(r, 39613),
+        import_kwh: kwh_at(r, 39617),
+        load_kwh: kwh_at(r, 39629),
+        cell_min_c: option.Option.some(tenth(modbus.s16(r[37618]))),
+        cell_max_c: option.Option.some(tenth(modbus.s16(r[37617]))),
+        soh: option.Option.some(r[37624])
+    };
+}
+
+# Reads every block from the inverter on one connection, then closes it.
+export fn read_registers(host: str, port: int, unit: int) -> result[map[int, int]] uses net {
+    let c = try map_err(tcp.connect(host, port, 5000), tcp.tcp_error_text);
+    let regs = new map[int, int];
+    var tx = 0;
+    for b in blocks() {
+        set tx = tx + 1;
+        match modbus.read_registers(c, tx, unit, 3, b[0], b[1], 5000) {
+            case ok(values) {
+                for i, v in values {
+                    set regs[b[0] + i] = v;
+                }
+            }
+            case err(e) {
+                tcp.close_conn(c);
+                return err("block " + str(b[0]) + ": " + e);
+            }
+        }
+    }
+    tcp.close_conn(c);
+    return ok(regs);
+}
+
+export fn poll(host: str, port: int, unit: int) -> result[Sample] uses net {
+    return ok(decode(try read_registers(host, port, unit)));
+}
+
+test "decode" {
+    let r = new map[int, int];
+    for b in blocks() {
+        for i in 0..b[1] {
+            set r[b[0] + i] = 0;
+        }
+    }
+    set r[39280] = 3000;
+    set r[39282] = 1500;
+    set r[38814] = 65535;
+    set r[38815] = 65536 - 12345;
+    set r[39237] = 65535;
+    set r[39238] = 65536 - 2000;
+    set r[37612] = 87;
+    set r[37611] = 277;
+    set r[37617] = 197;
+    set r[37618] = 170;
+    set r[37624] = 100;
+    set r[39139] = 5002;
+    set r[39601] = 1;
+    set r[39602] = 34464;
+    let s = decode(r);
+    expect_eq(s.pv_w, 4500);
+    expect_eq(s.grid_w, 1234);
+    expect_eq(s.battery_w, -2000);
+    expect_eq(s.soc, 87);
+    expect_eq(s.bms_c, 27.7);
+    expect_eq(s.cell_min_c, option.Option.some(17.0));
+    expect_eq(s.cell_max_c, option.Option.some(19.7));
+    expect_eq(s.soh, option.Option.some(100));
+    expect_eq(s.grid_hz, 50.02);
+    expect_eq(s.pv_kwh, 1000.0);
+}

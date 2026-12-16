@@ -1,0 +1,179 @@
+# Outdoor temperature measured by SMHI (open data, no key), from the active station nearest the
+# house or the one the settings name. The nearest is found here from SMHI's list of stations, so the
+# house's position is never sent. Hourly values go into the table outdoor_temp: the last four months
+# the first time, then the last day each hour.
+import postgres.client;
+import std.http;
+import std.json;
+import std.math;
+import std.option;
+
+const host = "opendata-download-metobs.smhi.se";
+const base = "https://opendata-download-metobs.smhi.se/api/version/1.0/parameter/1";
+
+export record Station {
+    id: int;
+    name: str;
+    latitude: float;
+    longitude: float;
+    active: bool;
+}
+
+record StationList {
+    station: list[Station];
+}
+
+# Kilometres between two points (haversine).
+#     int(km(59.33, 18.07, 59.86, 17.64)) is 63
+export fn km(lat1: float, lon1: float, lat2: float, lon2: float) -> float {
+    let r = math.pi() / 180.0;
+    let a = math.sin((lat2 - lat1) * r / 2.0);
+    let b = math.sin((lon2 - lon1) * r / 2.0);
+    return 6371.0 * 2.0 * math.asin(math.sqrt(
+        a * a + math.cos(lat1 * r) * math.cos(lat2 * r) * b * b
+    ));
+}
+
+# The active station nearest a point, or the one with id `wanted` (0: the nearest).
+export fn choose(
+    stations: list[Station],
+    latitude: float,
+    longitude: float,
+    wanted: int
+) -> option.Option[Station] {
+    var best: option.Option[Station] = option.Option.none;
+    var best_km = 0.0;
+    for s in stations {
+        if wanted != 0 {
+            if s.id == wanted {
+                return option.Option.some(s);
+            }
+            continue;
+        }
+        if not s.active {
+            continue;
+        }
+        let d = km(latitude, longitude, s.latitude, s.longitude);
+        if not option.is_some(best) or d < best_km {
+            set best = option.Option.some(s);
+            set best_km = d;
+        }
+    }
+    return best;
+}
+
+record Value {
+    date: int;
+    value: str;
+}
+
+record Values {
+    value: list[Value];
+}
+
+# One measured temperature.
+export record Reading {
+    ms: int;
+    temp_c: float;
+}
+
+# The readings in an answer; a value that is not a number is left out.
+export fn readings(text: str) -> result[list[Reading]] {
+    let vs: Values = try json.from_json_lenient(try json.parse_json(text));
+    let out = new list[Reading];
+    for v in vs.value {
+        match parse_float(v.value) {
+            case ok(t) {
+                push(out, new Reading { ms: v.date, temp_c: t });
+            }
+            case err(_) {
+            }
+        }
+    }
+    return ok(out);
+}
+
+fn fetch(address: str) -> result[str] uses net(host) {
+    let r = try http.get(address);
+    if r.status != 200 {
+        return err("smhi: status " + str(r.status));
+    }
+    return ok(r.body);
+}
+
+# The station to read: the one with id wanted, or the active one nearest the point.
+export fn find_station(latitude: float, longitude: float, wanted: int) -> result[Station] uses net {
+    let known: StationList = try json.from_json_lenient(
+        try json.parse_json(try fetch(base + ".json"))
+    );
+    return option.to_result(
+        choose(known.station, latitude, longitude, wanted),
+        "smhi: no such station"
+    );
+}
+
+# Stores the station's latest readings (four months when the table has none of its): how many.
+export fn update(db: client.Database[uses net], s: Station) -> result[int] uses net {
+    let have: list[Count] = try client.query_as(
+        db,
+        client.sql("select count(*)::int as n from outdoor_temp where station = ?"),
+        [client.Value.integer(s.id)]
+    );
+    var period = "latest-day";
+    if len(have) == 0 or have[0].n == 0 {
+        set period = "latest-months";
+    }
+    let found = try readings(
+        try fetch(format("{}/station/{}/period/{}/data.json", base, s.id, period))
+    );
+    for r in found {
+        let st = client.sql(
+            "insert into outdoor_temp (ts, temp_c, station, station_name) values (to_timestamp(?::float8 / 1000), ?, ?, ?)" + " on conflict (ts) do update set temp_c = excluded.temp_c, station = excluded.station, station_name = excluded.station_name"
+        );
+        let params = [
+            client.Value.integer(r.ms),
+            client.Value.real(r.temp_c),
+            client.Value.integer(s.id),
+            client.Value.text(s.name)
+        ];
+        let _ = try client.exec(db, st, params);
+    }
+    return ok(len(found));
+}
+
+record Count {
+    n: int;
+}
+
+test "the nearest active station, or the one asked for" {
+    let stations = [
+        new Station { id: 1, name: "Far", latitude: 60.5, longitude: 18.07, active: true },
+        new Station {
+            id: 2,
+            name: "Near but closed",
+            latitude: 59.33,
+            longitude: 18.08,
+            active: false
+        },
+        new Station { id: 3, name: "Near", latitude: 59.4, longitude: 17.95, active: true }
+    ];
+    expect_eq(chosen_id(choose(stations, 59.33, 18.07, 0)), 3);
+    expect_eq(chosen_id(choose(stations, 59.33, 18.07, 2)), 2);
+    expect_eq(chosen_id(choose(stations, 59.33, 18.07, 9)), 0);
+}
+
+fn chosen_id(s: option.Option[Station]) -> int {
+    match s {
+        case some(x) {
+            return x.id;
+        }
+        case none {
+            return 0;
+        }
+    }
+}
+
+test "readings skip values that are not numbers" {
+    let text = "{\"value\": [{\"date\": 1797346800000, \"value\": \"0.8\", \"quality\": \"G\"}, {\"date\": 1797350400000, \"value\": \"\", \"quality\": \"Y\"}]}";
+    expect_eq(readings(text), ok([new Reading { ms: 1797346800000, temp_c: 0.8 }]));
+}

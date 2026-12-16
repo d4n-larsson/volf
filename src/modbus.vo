@@ -1,0 +1,78 @@
+# Modbus TCP: reading holding (function 3) or input (function 4) registers from one device.
+import std.bytes;
+import std.tcp;
+
+# The request frame: MBAP header (transaction, protocol 0, length, unit), then function, address, count.
+#     bytes.to_hex(frame(1, 247, 3, 39000, 2)) is "000100000006f70398580002"
+export fn frame(tx: int, unit: int, function: int, address: int, count: int) -> bytes
+    requires count >= 1 and count <= 125 {
+    return bytes.from_uint_be(tx, 2) + bytes.from_uint_be(0, 2) + bytes.from_uint_be(6, 2) + bytes.from_uint_be(unit, 1) + bytes.from_uint_be(function, 1) + bytes.from_uint_be(address, 2) + bytes.from_uint_be(count, 2);
+}
+
+# The registers (unsigned 16-bit) in a whole response frame, checked against the request.
+export fn registers_of(b: bytes, tx: int, function: int, count: int) -> result[list[int]] {
+    if len(b) < 9 {
+        return err("modbus: short response");
+    }
+    if bytes.to_uint_be(b, 0, 2) != tx {
+        return err("modbus: transaction id mismatch");
+    }
+    let fc = b[7];
+    if fc == function + 128 {
+        return err("modbus: exception " + str(b[8]));
+    }
+    if fc != function or b[8] != count * 2 or len(b) != 9 + count * 2 {
+        return err("modbus: malformed response");
+    }
+    let regs = new list[int];
+    for i in 0..count {
+        push(regs, bytes.to_uint_be(b, 9 + i * 2, 2));
+    }
+    return ok(regs);
+}
+
+# Reads count registers from address on an open connection.
+export fn read_registers[E: effects](
+    c: tcp.Conn[uses E],
+    tx: int,
+    unit: int,
+    function: int,
+    address: int,
+    count: int,
+    ms: int
+) -> result[list[int]] uses E {
+    try map_err(
+        tcp.write_all(c, frame(tx, unit, function, address, count), ms),
+        tcp.tcp_error_text
+    );
+    let head = try map_err(tcp.read_exact(c, 6, ms), tcp.tcp_error_text);
+    let rest = try map_err(tcp.read_exact(c, bytes.to_uint_be(head, 4, 2), ms), tcp.tcp_error_text);
+    return registers_of(head + rest, tx, function, count);
+}
+
+# A signed 16-bit value from a register.
+#     s16(65535) is -1
+export fn s16(r: int) -> int {
+    if r >= 32768 {
+        return r - 65536;
+    }
+    return r;
+}
+
+# A signed 32-bit value from two registers, high word first.
+#     s32(65535, 65534) is -2
+export fn s32(hi: int, lo: int) -> int {
+    let v = hi * 65536 + lo;
+    if v >= 2147483648 {
+        return v - 4294967296;
+    }
+    return v;
+}
+
+test "frame and response round trip" {
+    let resp = bytes.from_ints([0, 7, 0, 0, 0, 7, 247, 3, 4, 0, 10, 255, 255]);
+    expect_eq(registers_of(resp, 7, 3, 2), ok([10, 65535]));
+    expect_eq(registers_of(resp, 8, 3, 2), err("modbus: transaction id mismatch"));
+    let ex = bytes.from_ints([0, 7, 0, 0, 0, 3, 247, 131, 2]);
+    expect_eq(registers_of(ex, 7, 3, 2), err("modbus: exception 2"));
+}

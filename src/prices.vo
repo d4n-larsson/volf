@@ -1,0 +1,155 @@
+# Spot prices per quarter hour from elprisetjustnu.se (Nord Pool day-ahead, SEK per kWh before VAT
+# and fees). Today's are known; tomorrow's from about 13:00.
+import peak;
+import postgres.client;
+import std.http;
+import std.json;
+import std.time;
+import store;
+
+const host = "www.elprisetjustnu.se";
+
+# One interval as the site gives it (it also sends EUR_per_kWh and EXR, skipped).
+export record Price {
+    @json("SEK_per_kWh")
+    sek_per_kwh: float;
+    time_start: str;
+    time_end: str;
+}
+
+# The site's file of a day in an area, the day as the zone's calendar shows at ms.
+#     url("SE3", "Europe/Stockholm", 1797422400000) is ok("https://www.elprisetjustnu.se/api/v1/prices/2026/12-16_SE3.json")
+export fn url(area: str, zone: str, ms: int) -> result[str] {
+    let d = time.in_zone(try time.load_zone(zone), ms);
+    return ok(format(
+        "https://{}/api/v1/prices/{}/{:02}-{:02}_{}.json",
+        host,
+        d.year,
+        d.month,
+        d.day,
+        area
+    ));
+}
+
+export fn parse(text: str) -> result[list[Price]] {
+    return json.from_json_lenient(try json.parse_json(text));
+}
+
+# A day's prices; none (an empty list) while the day is not published yet.
+export fn fetch(address: str) -> result[list[Price]] uses net(host) {
+    let r = try http.get(address);
+    if r.status == 404 {
+        return ok(new list[Price]);
+    }
+    if r.status != 200 {
+        return err(address + ": status " + str(r.status));
+    }
+    return parse(r.body);
+}
+
+# Today's and tomorrow's prices in area (days in zone) into the database: how many were stored.
+export fn update(db: client.Database[uses net], area: str, zone: str, now: int) -> result[int]
+    uses net {
+    var stored = 0;
+    for ms in [now, now + 86400000] {
+        for p in try fetch(try url(area, zone, ms)) {
+            let st = client.sql(
+                "insert into prices (start, stop, sek_per_kwh) values (?::timestamptz, ?::timestamptz, ?)" + " on conflict (start) do update set stop = excluded.stop, sek_per_kwh = excluded.sek_per_kwh"
+            );
+            let _ = try client.exec(db, st, [
+                client.Value.text(p.time_start),
+                client.Value.text(p.time_end),
+                client.Value.real(p.sek_per_kwh)
+            ]);
+            set stored = stored + 1;
+        }
+    }
+    return ok(stored);
+}
+
+# One stored interval, for the API.
+export record Interval {
+    ms: int;
+    sek_per_kwh: float;
+}
+
+# An interval with what a kWh bought then costs in all: the spot price, the supplier's markup,
+# energy tax and the grid fee (höglasttid or not), with VAT.
+export record PricedInterval {
+    ms: int;
+    sek_per_kwh: float;
+    total_sek_per_kwh: float;
+}
+
+# The total price of each interval in zone, with the tariff tariff_of gives for its day.
+export fn with_totals(
+    found: list[Interval],
+    zone: str,
+    tariff_of: fn(str) -> store.Tariff
+) -> result[list[PricedInterval]] {
+    let tz = try time.load_zone(zone);
+    let out = new list[PricedInterval];
+    for p in found {
+        let d = time.in_zone(tz, p.ms);
+        let t = tariff_of(format("{}-{:02}-{:02}", d.year, d.month, d.day));
+        var grid = t.grid_fee;
+        if peak.is_peak(d, peak.holidays(d.year)) {
+            set grid = t.grid_peak_fee;
+        }
+        let total = (p.sek_per_kwh + t.supplier_markup + t.energy_tax + grid) * (1.0 + t.vat_percent / 100.0);
+        push(out, new PricedInterval {
+            ms: p.ms,
+            sek_per_kwh: p.sek_per_kwh,
+            total_sek_per_kwh: total
+        });
+    }
+    return ok(out);
+}
+
+export fn between(db: client.Database[uses net], from_ms: int, to_ms: int) -> result[list[Interval]]
+    uses net {
+    let st = client.sql(
+        "select (extract(epoch from start) * 1000)::bigint as ms, sek_per_kwh from prices" + " where stop > to_timestamp(?::float8 / 1000) and start < to_timestamp(?::float8 / 1000) order by start"
+    );
+    return client.query_as(db, st, [client.Value.integer(from_ms), client.Value.integer(to_ms)]);
+}
+
+test "parse skips the fields it does not use" {
+    let text = "[{\"SEK_per_kWh\": 1.30557, \"EUR_per_kWh\": 0.11513, \"EXR\": 11.3, \"time_start\": \"2026-12-16T00:00:00+01:00\", \"time_end\": \"2026-12-16T00:15:00+01:00\"}]";
+    let want = [
+        new Price {
+            sek_per_kwh: 1.30557,
+            time_start: "2026-12-16T00:00:00+01:00",
+            time_end: "2026-12-16T00:15:00+01:00"
+        }
+    ];
+    expect_eq(parse(text), ok(want));
+}
+
+test "totals add the tariff, with the peak grid fee in höglasttid" {
+    let t = new store.Tariff {
+        supplier_markup: 0.5,
+        energy_tax: 0.25,
+        grid_fee: 0.25,
+        grid_peak_fee: 0.75,
+        vat_percent: 25.0,
+        export_markup: 0.0
+    };
+    # Friday 2026-12-18 10:00 and 23:00 in Stockholm (09:00 and 22:00 UTC).
+    let found = [
+        new Interval { ms: 1797584400000, sek_per_kwh: 1.0 },
+        new Interval { ms: 1797631200000, sek_per_kwh: 1.0 }
+    ];
+    let want = [
+        new PricedInterval { ms: 1797584400000, sek_per_kwh: 1.0, total_sek_per_kwh: 3.125 },
+        new PricedInterval { ms: 1797631200000, sek_per_kwh: 1.0, total_sek_per_kwh: 2.5 }
+    ];
+    expect_eq(with_totals(found, "Europe/Stockholm", fn(day) => t), ok(want));
+}
+
+test "url uses the zone's calendar day" {
+    # 2026-12-16 23:30 UTC is 2026-12-17 00:30 in Stockholm.
+    expect_eq(url("SE3", "Europe/Stockholm", 1797463800000), ok(
+        "https://www.elprisetjustnu.se/api/v1/prices/2026/12-17_SE3.json"
+    ));
+}

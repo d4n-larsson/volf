@@ -1,0 +1,13 @@
+#!/bin/sh
+# Deploy ~/apps/volf whenever main is pushed.
+# Installed on the server as a symlink, so it updates with each deploy:
+#   ln -sf ~/apps/volf/deploy/post-receive ~/git/volf.git/hooks/post-receive
+set -e
+while read old new ref; do
+    [ "$ref" = refs/heads/main ] || continue
+    unset GIT_DIR
+    cd ~/apps/volf
+    git pull -q --ff-only
+    echo "Deploying $(git log --oneline -1)"
+    docker compose up -d --build 2>&1 | tail -3
+done

@@ -1,0 +1,205 @@
+# The house's use against the outdoor temperature: per local day the mean temperature, degree-days
+# below 17 °C (the Swedish base for heating), and the kWh used; and a straight line fitted through
+# the whole days, whose slope is the kWh each degree colder costs a day.
+import postgres.client;
+import std.option;
+import store;
+
+const base_c = 17.0;
+
+# A day of use and weather. Only full days are fitted: a whole day of samples (23 h or more, not
+# today) and of temperatures (20 hours or more).
+export record HeatDay {
+    day: str;
+    temp_avg: option.Option[float];
+    degree_days: option.Option[float];
+    load_kwh: float;
+    full: bool;
+}
+
+# kWh per day ≈ kwh_at_zero - kwh_per_degree × temperature, over `days` full days; r2 says how well
+# (1: every day on the line).
+export record Fit {
+    kwh_per_degree: float;
+    kwh_at_zero: float;
+    r2: float;
+    days: int;
+}
+
+export record Heating {
+    station: str;
+    days: list[HeatDay];
+    fit: option.Option[Fit];
+}
+
+export record DayTemp {
+    day: str;
+    temp_avg: float;
+    hours: int;
+}
+
+export record Coverage {
+    day: str;
+    hours: float;
+}
+
+# The line through (temperature, kWh) of the full days by least squares; none under 5 days or
+# when every day had the same temperature.
+export fn fit(days: list[HeatDay]) -> option.Option[Fit] {
+    let xs = new list[float];
+    let ys = new list[float];
+    for d in days {
+        match d.temp_avg {
+            case some(t) {
+                if d.full {
+                    push(xs, t);
+                    push(ys, d.load_kwh);
+                }
+            }
+            case none {
+            }
+        }
+    }
+    let n = len(xs);
+    if n < 5 {
+        return option.Option.none;
+    }
+    let mx = fold(xs, 0.0, fn(a, x) => a + x) / float(n);
+    let my = fold(ys, 0.0, fn(a, y) => a + y) / float(n);
+    var sxx = 0.0;
+    var sxy = 0.0;
+    var syy = 0.0;
+    for i in 0..n {
+        set sxx = sxx + (xs[i] - mx) * (xs[i] - mx);
+        set sxy = sxy + (xs[i] - mx) * (ys[i] - my);
+        set syy = syy + (ys[i] - my) * (ys[i] - my);
+    }
+    if sxx == 0.0 {
+        return option.Option.none;
+    }
+    let slope = sxy / sxx;
+    var r2 = 1.0;
+    if syy > 0.0 {
+        set r2 = sxy * sxy / (sxx * syy);
+    }
+    return option.Option.some(new Fit {
+        kwh_per_degree: -slope,
+        kwh_at_zero: my - slope * mx,
+        r2: r2,
+        days: n
+    });
+}
+
+# The days of energy with their weather, and the fit.
+export fn analyse(
+    energy: list[store.Day],
+    temps: list[DayTemp],
+    coverage: list[Coverage],
+    today: str,
+    station: str
+) -> Heating {
+    let temp_of = new map[str, DayTemp];
+    for t in temps {
+        set temp_of[t.day] = t;
+    }
+    let hours_of = new map[str, float];
+    for c in coverage {
+        set hours_of[c.day] = c.hours;
+    }
+    let out = new list[HeatDay];
+    for e in energy {
+        var temp: option.Option[float] = option.Option.none;
+        var dd: option.Option[float] = option.Option.none;
+        var weather_full = false;
+        if has(temp_of, e.day) {
+            let t = temp_of[e.day];
+            set temp = option.Option.some(t.temp_avg);
+            set dd = option.Option.some(max(0.0, base_c - t.temp_avg));
+            set weather_full = t.hours >= 20;
+        }
+        let full = weather_full and e.day != today and get_or(hours_of, e.day, 0.0) >= 23.0;
+        push(out, new HeatDay {
+            day: e.day,
+            temp_avg: temp,
+            degree_days: dd,
+            load_kwh: e.load_kwh,
+            full: full
+        });
+    }
+    return new Heating { station: station, days: out, fit: fit(out) };
+}
+
+record Name {
+    station_name: str;
+}
+
+# The weather and the samples' coverage per local day for the last `days` days, the station's name
+# ("" before any reading), and the analysis of energy with them.
+export fn read(
+    db: client.Database[uses net],
+    zone: str,
+    days: int,
+    energy: list[store.Day],
+    today: str
+) -> result[Heating] uses net {
+    let z = client.Value.text(zone);
+    let n = client.Value.integer(days);
+    let since = " >= ((now() at time zone ?)::date - ?::int + 1)::timestamp at time zone ?";
+    let temps: list[DayTemp] = try client.query_as(
+        db,
+        client.sql(
+            "select to_char((ts at time zone ?)::date, 'YYYY-MM-DD') as day, avg(temp_c)::float8 as temp_avg, count(*)::int as hours" + " from outdoor_temp where ts" + since + " group by 1"
+        ),
+        [z, z, n, z]
+    );
+    let coverage: list[Coverage] = try client.query_as(
+        db,
+        client.sql(
+            "select to_char((ts at time zone ?)::date, 'YYYY-MM-DD') as day, (extract(epoch from max(ts) - min(ts)) / 3600)::float8 as hours" + " from samples where ts" + since + " group by 1"
+        ),
+        [z, z, n, z]
+    );
+    let names: list[Name] = try client.query_as(
+        db,
+        client.sql("select station_name from outdoor_temp order by ts desc limit 1"),
+        new list[client.Value]
+    );
+    var station = "";
+    if len(names) > 0 {
+        set station = names[0].station_name;
+    }
+    return ok(analyse(energy, temps, coverage, today, station));
+}
+
+test "the fit finds kWh per degree, and only from full days" {
+    let days = new list[HeatDay];
+    for i, t in [-5.0, -2.0, 0.0, 3.0, 6.0] {
+        push(days, new HeatDay {
+            day: str(i),
+            temp_avg: option.Option.some(t),
+            degree_days: option.Option.none,
+            load_kwh: 60.0 - 2.5 * t,
+            full: true
+        });
+    }
+    push(days, new HeatDay {
+        day: "partial",
+        temp_avg: option.Option.some(-10.0),
+        degree_days: option.Option.none,
+        load_kwh: 5.0,
+        full: false
+    });
+    let found = fit(days);
+    expect(option.is_some(found));
+    match found {
+        case some(f) {
+            expect(abs(f.kwh_per_degree - 2.5) < 0.000001);
+            expect(abs(f.kwh_at_zero - 60.0) < 0.000001);
+            expect(abs(f.r2 - 1.0) < 0.000001);
+            expect_eq(f.days, 5);
+        }
+        case none {
+        }
+    }
+    expect_eq(fit(slice(days, 0, 4)), option.Option.none);
+}

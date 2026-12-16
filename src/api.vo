@@ -1,0 +1,227 @@
+# The HTTP API for web clients. Times are epoch milliseconds.
+#   GET /api/latest                          the newest sample (404 before the first)
+#   GET /api/history?from=MS&to=MS&step=S    averages per step seconds, and the powers' min and max
+#                                            (default: the last 24 h, 300 s; step down to 10 s)
+#   GET /api/energy?days=N                   kWh and SEK per local day (default 30)
+#   GET /api/prices?from=MS&to=MS            spot SEK/kWh per quarter hour, and the total with the tariff
+#                                            (default: 24 h back, 48 h ahead)
+#   GET /api/strings?days=N                  kWh per solar string per local day (default 30)
+#   GET /api/forecast?from=MS&to=MS          expected solar W per quarter hour (default: 24 h back, 48 h ahead)
+#   GET /api/battery?days=N                  efficiency, cycles, temperature and charge per day (default 30)
+#   GET /api/heating?days=N                  use against outdoor temperature per day, and kWh per degree
+#   GET /health                              200 when the database answers
+import battery;
+import heating;
+import postgres.client;
+import prices;
+import rates;
+import solar;
+import std.http;
+import std.tcp;
+import std.time;
+import std.web;
+import store;
+import strings;
+
+export record Ctx {
+    db: client.Database[uses net];
+    zone: str;
+    # The settings' tariff, before any dated rate (rates.vo).
+    tariff: store.Tariff;
+    time_tariff: bool;
+    # Seconds between inverter readings, and the battery's usable capacity (0: not known).
+    poll_s: int;
+    battery_kwh: float;
+}
+
+record HistoryInput {
+    @default(0)
+    from: int;
+    @default(0)
+    to: int;
+    @default(300)
+    @range(10, 86400)
+    step: int;
+}
+
+record EnergyInput {
+    @default(30)
+    @range(1, 3660)
+    days: int;
+}
+
+record PricesInput {
+    @default(0)
+    from: int;
+    @default(0)
+    to: int;
+}
+
+const day_ms = 86400000;
+const max_buckets = 10000;
+
+# The window history answers for: to defaults to now, from to 24 h before to.
+#     window(0, 0, 100000000) is [13600000, 100000000]
+#     window(5, 0, 100000000) is [5, 100000000]
+export fn window(from_ms: int, to_ms: int, now: int) -> list[int] {
+    var to = to_ms;
+    if to == 0 {
+        set to = now;
+    }
+    var from = from_ms;
+    if from == 0 {
+        set from = to - day_ms;
+    }
+    return [from, to];
+}
+
+fn latest(c: Ctx, input: web.NoInput) -> result[http.Response] uses net {
+    let found = try client_err(store.latest(c.db));
+    if len(found) == 0 {
+        return err("not_found: no samples yet");
+    }
+    return ok(web.json_reply(200, found[0]));
+}
+
+fn history(c: Ctx, input: HistoryInput) -> result[http.Response] uses net, clock {
+    let w = window(input.from, input.to, now_ms());
+    if w[1] <= w[0] {
+        return err("bad_request: from must be before to");
+    }
+    if (w[1] - w[0]) / 1000 / input.step > max_buckets {
+        return err("bad_request: more than 10000 steps; widen step");
+    }
+    return ok(web.json_reply(200, try client_err(store.history(c.db, w[0], w[1], input.step))));
+}
+
+fn energy(c: Ctx, input: EnergyInput) -> result[http.Response] uses net, clock {
+    return ok(web.json_reply(
+        200,
+        try client_err(store.energy(c.db, c.zone, input.days, try tariffs(c), now_ms()))
+    ));
+}
+
+# The window of prices and forecasts: by default a day back and two ahead, at most 400 days.
+fn ahead_window(input: PricesInput, now: int) -> result[list[int]] {
+    var from = input.from;
+    if from == 0 {
+        set from = now - day_ms;
+    }
+    var to = input.to;
+    if to == 0 {
+        set to = now + 2 * day_ms;
+    }
+    if to <= from {
+        return err("bad_request: from must be before to");
+    }
+    if to - from > 400 * day_ms {
+        return err("bad_request: at most 400 days");
+    }
+    return ok([from, to]);
+}
+
+fn forecast(c: Ctx, input: PricesInput) -> result[http.Response] uses net, clock {
+    let w = try ahead_window(input, now_ms());
+    return ok(web.json_reply(200, try client_err(solar.between(c.db, w[0], w[1]))));
+}
+
+fn string_days(c: Ctx, input: EnergyInput) -> result[http.Response] uses net {
+    return ok(web.json_reply(
+        200,
+        try client_err(strings.per_day(c.db, c.zone, input.days, 3 * c.poll_s))
+    ));
+}
+
+fn heating_days(c: Ctx, input: EnergyInput) -> result[http.Response] uses net, clock {
+    let now = now_ms();
+    let used = try client_err(store.energy(c.db, c.zone, input.days, try tariffs(c), now));
+    let d = time.in_zone(try time.load_zone(c.zone), now);
+    let today = format("{}-{:02}-{:02}", d.year, d.month, d.day);
+    return ok(web.json_reply(
+        200,
+        try client_err(heating.read(c.db, c.zone, input.days, used, today))
+    ));
+}
+
+fn battery_health(c: Ctx, input: EnergyInput) -> result[http.Response] uses net {
+    return ok(web.json_reply(
+        200,
+        try client_err(battery.read(c.db, c.zone, input.days, c.battery_kwh))
+    ));
+}
+
+fn price_list(c: Ctx, input: PricesInput) -> result[http.Response] uses net, clock {
+    let w = try ahead_window(input, now_ms());
+    let from = w[0];
+    let to = w[1];
+    let found = try client_err(prices.between(c.db, from, to));
+    return ok(web.json_reply(200, try prices.with_totals(found, c.zone, try tariffs(c))));
+}
+
+# The tariff of each day, from the settings and the dated rates.
+fn tariffs(c: Ctx) -> result[fn(str) -> store.Tariff] uses net {
+    let found = try client_err(rates.load(c.db));
+    return ok(fn(day) => rates.tariff_on(c.tariff, c.time_tariff, found, day));
+}
+
+# A database failure answers 500 (its first word never reads as one of std.web's error kinds).
+fn client_err[T](r: result[T]) -> result[T] {
+    return map_err(r, fn(m) => "database: " + m);
+}
+
+export fn app() -> web.App[Ctx, uses net, clock] {
+    return web.web_app([
+        web.on_get("/api/latest", latest),
+        web.on_get("/api/history", history),
+        web.on_get("/api/energy", energy),
+        web.on_get("/api/prices", price_list),
+        web.on_get("/api/forecast", forecast),
+        web.on_get("/api/strings", string_days),
+        web.on_get("/api/battery", battery_health),
+        web.on_get("/api/heating", heating_days),
+        web.health_route([
+            new web.HealthCheck[Ctx, uses net, clock] {
+                name: "database",
+                check: fn(c) => store.ping(c.db)
+            }
+        ])
+    ]);
+}
+
+test "history rejects a reversed window" uses net, clock {
+    let closed = new client.Database[uses net] {
+        conn: new tcp.Conn[uses net] { id: 0, peer: "" },
+        statement_ms: 1,
+        in_transaction: false,
+        failed: false,
+        closed: true,
+        waiting: new list[client.Notification]
+    };
+    let ctx = new Ctx {
+        db: closed,
+        zone: "UTC",
+        tariff: new store.Tariff {
+            supplier_markup: 0.0,
+            energy_tax: 0.0,
+            grid_fee: 0.0,
+            grid_peak_fee: 0.0,
+            vat_percent: 0.0,
+            export_markup: 0.0
+        },
+        time_tariff: false,
+        poll_s: 10,
+        battery_kwh: 0.0
+    };
+    let r = web.handle_request(app(), ctx, web.request("GET", "/api/history?from=10&to=5", ""));
+    expect_eq(r.status, 400);
+    let bad = web.handle_request(app(), ctx, web.request("GET", "/api/history?step=1", ""));
+    expect_eq(bad.status, 422);
+    let down = web.handle_request(app(), ctx, web.request("GET", "/api/latest", ""));
+    expect_eq(down.status, 500);
+    let reversed = web.handle_request(app(), ctx, web.request(
+        "GET",
+        "/api/prices?from=10&to=5",
+        ""
+    ));
+    expect_eq(reversed.status, 400);
+}
