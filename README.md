@@ -94,4 +94,4 @@ vo test src/main.vo             # the collector and API
 ## Icon
 
 `web/public/icon.svg` was generated with [svgstud.io](https://svgstud.io) and is licensed
-[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); the rounded corners are ours.
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); we cropped it and rounded its corners.
