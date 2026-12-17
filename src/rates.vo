@@ -2,9 +2,9 @@
 # A day is priced with each rate's latest value from that day or before; before a rate's first
 # dated value the setting (store.Tariff from main.vo) applies. Kept in the table rates and set
 # from the command line:
-#   volf rates                          every dated rate
-#   volf rate NAME YYYY-MM-DD VALUE     NAME applies VALUE from that day (kr/kWh before VAT; VAT in %)
-#   volf rate remove NAME YYYY-MM-DD    drops that value
+#   voltaire rates                          every dated rate
+#   voltaire rate NAME YYYY-MM-DD VALUE     NAME applies VALUE from that day (kr/kWh before VAT; VAT in %)
+#   voltaire rate remove NAME YYYY-MM-DD    drops that value
 import postgres.client;
 import store;
 

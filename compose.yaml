@@ -1,44 +1,44 @@
-# volf, its database and the web client (http://HOST:8080). Put VOLF_INVERTER_HOST and VOLF_DB_PASSWORD in .env, then: docker compose up -d
-name: volf
+# voltaire, its database and the web client (http://HOST:8080). Put VOLTAIRE_INVERTER_HOST and VOLTAIRE_DB_PASSWORD in .env, then: docker compose up -d
+name: voltaire
 
 services:
   db:
     image: postgres:17.12
     restart: unless-stopped
     environment:
-      POSTGRES_DB: volf
-      POSTGRES_USER: volf
-      POSTGRES_PASSWORD: ${VOLF_DB_PASSWORD:?set in .env}
+      POSTGRES_DB: voltaire
+      POSTGRES_USER: voltaire
+      POSTGRES_PASSWORD: ${VOLTAIRE_DB_PASSWORD:?set in .env}
     volumes:
       - data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "volf", "-d", "volf"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "voltaire", "-d", "voltaire"]
       interval: 2s
       timeout: 5s
       retries: 30
 
-  volf:
+  voltaire:
     build: .
     restart: unless-stopped
     environment:
-      VOLF_INVERTER_HOST: ${VOLF_INVERTER_HOST:?set in .env}
-      VOLF_POLL_S: ${VOLF_POLL_S:-10}
-      VOLF_DB_HOST: db
-      VOLF_PRICE_AREA: ${VOLF_PRICE_AREA:-SE3}
-      VOLF_SUPPLIER_MARKUP_SEK_PER_KWH: ${VOLF_SUPPLIER_MARKUP_SEK_PER_KWH:-0}
-      VOLF_ENERGY_TAX_SEK_PER_KWH: ${VOLF_ENERGY_TAX_SEK_PER_KWH:-0}
-      VOLF_GRID_FEE_SEK_PER_KWH: ${VOLF_GRID_FEE_SEK_PER_KWH:-0}
-      VOLF_GRID_TIME_TARIFF: ${VOLF_GRID_TIME_TARIFF:-false}
-      VOLF_GRID_PEAK_FEE_SEK_PER_KWH: ${VOLF_GRID_PEAK_FEE_SEK_PER_KWH:-0}
-      VOLF_EXPORT_MARKUP_SEK_PER_KWH: ${VOLF_EXPORT_MARKUP_SEK_PER_KWH:-0}
-      VOLF_VAT_PERCENT: ${VOLF_VAT_PERCENT:-0}
-      VOLF_SOLAR_LATITUDE: ${VOLF_SOLAR_LATITUDE:-0}
-      VOLF_SOLAR_LONGITUDE: ${VOLF_SOLAR_LONGITUDE:-0}
-      VOLF_SOLAR_PLANES: ${VOLF_SOLAR_PLANES:-}
-      VOLF_SOLAR_EFFICIENCY: ${VOLF_SOLAR_EFFICIENCY:-0.85}
-      VOLF_BATTERY_KWH: ${VOLF_BATTERY_KWH:-0}
-      VOLF_WEATHER_STATION: ${VOLF_WEATHER_STATION:-0}
-      VOLF_DB_PASSWORD: ${VOLF_DB_PASSWORD:?set in .env}
+      VOLTAIRE_INVERTER_HOST: ${VOLTAIRE_INVERTER_HOST:?set in .env}
+      VOLTAIRE_POLL_S: ${VOLTAIRE_POLL_S:-10}
+      VOLTAIRE_DB_HOST: db
+      VOLTAIRE_PRICE_AREA: ${VOLTAIRE_PRICE_AREA:-SE3}
+      VOLTAIRE_SUPPLIER_MARKUP_SEK_PER_KWH: ${VOLTAIRE_SUPPLIER_MARKUP_SEK_PER_KWH:-0}
+      VOLTAIRE_ENERGY_TAX_SEK_PER_KWH: ${VOLTAIRE_ENERGY_TAX_SEK_PER_KWH:-0}
+      VOLTAIRE_GRID_FEE_SEK_PER_KWH: ${VOLTAIRE_GRID_FEE_SEK_PER_KWH:-0}
+      VOLTAIRE_GRID_TIME_TARIFF: ${VOLTAIRE_GRID_TIME_TARIFF:-false}
+      VOLTAIRE_GRID_PEAK_FEE_SEK_PER_KWH: ${VOLTAIRE_GRID_PEAK_FEE_SEK_PER_KWH:-0}
+      VOLTAIRE_EXPORT_MARKUP_SEK_PER_KWH: ${VOLTAIRE_EXPORT_MARKUP_SEK_PER_KWH:-0}
+      VOLTAIRE_VAT_PERCENT: ${VOLTAIRE_VAT_PERCENT:-0}
+      VOLTAIRE_SOLAR_LATITUDE: ${VOLTAIRE_SOLAR_LATITUDE:-0}
+      VOLTAIRE_SOLAR_LONGITUDE: ${VOLTAIRE_SOLAR_LONGITUDE:-0}
+      VOLTAIRE_SOLAR_PLANES: ${VOLTAIRE_SOLAR_PLANES:-}
+      VOLTAIRE_SOLAR_EFFICIENCY: ${VOLTAIRE_SOLAR_EFFICIENCY:-0.85}
+      VOLTAIRE_BATTERY_KWH: ${VOLTAIRE_BATTERY_KWH:-0}
+      VOLTAIRE_WEATHER_STATION: ${VOLTAIRE_WEATHER_STATION:-0}
+      VOLTAIRE_DB_PASSWORD: ${VOLTAIRE_DB_PASSWORD:?set in .env}
     ports:
       - "8090:8090"
     depends_on:
@@ -53,9 +53,9 @@ services:
     build: web
     restart: unless-stopped
     ports:
-      - "${VOLF_WEB_PORT:-8080}:8080"
+      - "${VOLTAIRE_WEB_PORT:-8080}:8080"
     depends_on:
-      - volf
+      - voltaire
 
 volumes:
   data:

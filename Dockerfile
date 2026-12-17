@@ -1,5 +1,5 @@
-# volf as one static executable, built by the vo that vo.packages pins (checked against its
-# release's SHA256SUMS). The CA bundle is only for VOLF_DB_TLS=true.
+# voltaire as one static executable, built by the vo that vo.packages pins (checked against its
+# release's SHA256SUMS). The CA bundle is only for VOLTAIRE_DB_TLS=true.
 FROM alpine:3.24 AS build
 WORKDIR /src
 COPY src/vo.packages .
@@ -14,10 +14,10 @@ RUN set -eu; v=$(awk '$1 == "vo" { print $2 }' vo.packages); a=vo-linux-$(uname 
     grep " $a\$" SHA256SUMS | sha256sum -c -s; \
     install "$a" /usr/local/bin/vo
 COPY src/ .
-RUN vo test main.vo && vo build main.vo -o /volf
+RUN vo test main.vo && vo build main.vo -o /voltaire
 
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=build /volf /volf
+COPY --from=build /voltaire /voltaire
 EXPOSE 8090
-ENTRYPOINT ["/volf"]
+ENTRYPOINT ["/voltaire"]

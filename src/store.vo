@@ -193,7 +193,7 @@ export fn connect(s: DbSettings) -> result[client.Database[uses net]] uses net, 
 }
 
 export fn migrate(db: client.Database[uses net]) -> result[list[str]] uses net {
-    return client.migrate(db, migrations.named("volf"));
+    return client.migrate(db, migrations.named("voltaire"));
 }
 
 export fn insert(db: client.Database[uses net], s: inverter.Sample) -> result[void] uses net {

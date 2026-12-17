@@ -4,7 +4,7 @@
 import postgres.client;
 import std.option;
 
-# A day's coolest and warmest cell (none before volf read them) and lowest and highest charge.
+# A day's coolest and warmest cell (none before voltaire read them) and lowest and highest charge.
 export record BatteryDay {
     day: str;
     temp_min: option.Option[float];

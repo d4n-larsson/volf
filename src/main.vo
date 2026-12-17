@@ -1,10 +1,10 @@
-# volf: collects samples from a FoxESS H3 Smart inverter over Modbus TCP, and spot prices per quarter
+# voltaire: collects samples from a FoxESS H3 Smart inverter over Modbus TCP, and spot prices per quarter
 # hour (prices.vo), into PostgreSQL and serves them to web clients (api.vo).
 #   vo run main.vo            migrate, then poll every poll_s seconds (prices hourly) and serve on 0.0.0.0:8090
 #   vo run main.vo -- probe   read the inverter once and print the sample (no database)
 #   vo run main.vo -- rates   the dated rates; `rate NAME YYYY-MM-DD VALUE` sets one (rates.vo)
-# Settings: volf.json beside where it starts, each field overridden by VOLF_FIELD in the environment
-# (VOLF_INVERTER_HOST, VOLF_DB_PASSWORD, ...).
+# Settings: voltaire.json beside where it starts, each field overridden by VOLTAIRE_FIELD in the environment
+# (VOLTAIRE_INVERTER_HOST, VOLTAIRE_DB_PASSWORD, ...).
 import api;
 import inverter;
 import prices;
@@ -19,7 +19,7 @@ import weather;
 
 const listen = "0.0.0.0:8090";
 
-effects Config = file.read("volf.json"), env("VOLF_BATTERY_KWH", "VOLF_DB_HOST", "VOLF_DB_NAME", "VOLF_DB_PASSWORD", "VOLF_DB_PORT", "VOLF_DB_TLS", "VOLF_DB_USER", "VOLF_ENERGY_TAX_SEK_PER_KWH", "VOLF_EXPORT_MARKUP_SEK_PER_KWH", "VOLF_GRID_FEE_SEK_PER_KWH", "VOLF_GRID_PEAK_FEE_SEK_PER_KWH", "VOLF_GRID_TIME_TARIFF", "VOLF_INVERTER_HOST", "VOLF_INVERTER_PORT", "VOLF_INVERTER_UNIT", "VOLF_POLL_S", "VOLF_PRICE_AREA", "VOLF_SOLAR_EFFICIENCY", "VOLF_SOLAR_LATITUDE", "VOLF_SOLAR_LONGITUDE", "VOLF_SOLAR_PLANES", "VOLF_SUPPLIER_MARKUP_SEK_PER_KWH", "VOLF_TIMEZONE", "VOLF_VAT_PERCENT", "VOLF_WEATHER_STATION");
+effects Config = file.read("voltaire.json"), env("VOLTAIRE_BATTERY_KWH", "VOLTAIRE_DB_HOST", "VOLTAIRE_DB_NAME", "VOLTAIRE_DB_PASSWORD", "VOLTAIRE_DB_PORT", "VOLTAIRE_DB_TLS", "VOLTAIRE_DB_USER", "VOLTAIRE_ENERGY_TAX_SEK_PER_KWH", "VOLTAIRE_EXPORT_MARKUP_SEK_PER_KWH", "VOLTAIRE_GRID_FEE_SEK_PER_KWH", "VOLTAIRE_GRID_PEAK_FEE_SEK_PER_KWH", "VOLTAIRE_GRID_TIME_TARIFF", "VOLTAIRE_INVERTER_HOST", "VOLTAIRE_INVERTER_PORT", "VOLTAIRE_INVERTER_UNIT", "VOLTAIRE_POLL_S", "VOLTAIRE_PRICE_AREA", "VOLTAIRE_SOLAR_EFFICIENCY", "VOLTAIRE_SOLAR_LATITUDE", "VOLTAIRE_SOLAR_LONGITUDE", "VOLTAIRE_SOLAR_PLANES", "VOLTAIRE_SUPPLIER_MARKUP_SEK_PER_KWH", "VOLTAIRE_TIMEZONE", "VOLTAIRE_VAT_PERCENT", "VOLTAIRE_WEATHER_STATION");
 
 record Settings {
     @size(1, 253)
@@ -38,9 +38,9 @@ record Settings {
     @default(5432)
     @range(1, 65535)
     db_port: int;
-    @default("volf")
+    @default("voltaire")
     db_name: str;
-    @default("volf")
+    @default("voltaire")
     db_user: str;
     @default("")
     db_password: str;
@@ -241,7 +241,7 @@ fn collect(c: api.Ctx, s: Settings, planes: list[solar.Plane]) -> result[void]
 }
 
 fn main() -> result[void] uses console, net, clock, serve(listen), entropy, Config {
-    let s: Settings = try web.load_settings("volf.json", "VOLF");
+    let s: Settings = try web.load_settings("voltaire.json", "VOLTAIRE");
     if len(args()) > 0 and args()[0] == "probe" {
         let sample = try inverter.poll(s.inverter_host, s.inverter_port, s.inverter_unit);
         print(try json.write_json_pretty(json.to_json(sample)));
@@ -256,7 +256,7 @@ fn main() -> result[void] uses console, net, clock, serve(listen), entropy, Conf
         print(try rates.command(ctx.db, args()));
         return ok();
     }
-    print("volf on " + listen + ", polling " + s.inverter_host + " every " + str(s.poll_s) + " s");
+    print("voltaire on " + listen + ", polling " + s.inverter_host + " every " + str(s.poll_s) + " s");
     return web.serve_app_background(
         listen,
         4,

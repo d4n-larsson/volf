@@ -100,7 +100,7 @@ export const STRINGS = {
     solarForecast: "Solprognos",
     solarForecastSub: "kW · förväntad solel per kvart (Open-Meteo, för dina paneler) mot faktisk solel",
     forecastName: "Prognos",
-    forecastOff: "Ingen prognos: ställ in VOLF_SOLAR_LATITUDE, VOLF_SOLAR_LONGITUDE och VOLF_SOLAR_PLANES (se .env.example).",
+    forecastOff: "Ingen prognos: ställ in VOLTAIRE_SOLAR_LATITUDE, VOLTAIRE_SOLAR_LONGITUDE och VOLTAIRE_SOLAR_PLANES (se .env.example).",
     solarToday: "Sol idag",
     solarTomorrow: "Sol i morgon",
     todayVsForecast: "{actual} kWh hittills av {forecast} kWh i prognos",
@@ -122,7 +122,7 @@ export const STRINGS = {
     efficiencyNote: "{out} av {in} kWh tillbaka",
     cycles: "Cykler",
     cyclesNote: "vid {kwh} kWh kapacitet",
-    cyclesUnknown: "ställ in VOLF_BATTERY_KWH",
+    cyclesUnknown: "ställ in VOLTAIRE_BATTERY_KWH",
     tempNote: "kallaste–varmaste cell · {min}–{max} °C i perioden",
     colTempMin: "Kallaste cell °C",
     colTempMax: "Varmaste cell °C",
@@ -202,7 +202,7 @@ export const STRINGS = {
     stale: "Ingen ny data på {min} min",
     updated: "Uppdaterad {time}",
     waiting: "Väntar på första mätvärdet",
-    unreachable: "Når inte volf",
+    unreachable: "Når inte voltaire",
     historyFailed: "Kan inte hämta historik: {error}",
     noPriceNow: "Inget pris för nu",
     perKwh: "per kWh",
@@ -306,7 +306,7 @@ export const STRINGS = {
     solarForecast: "Solar forecast",
     solarForecastSub: "kW · expected solar per quarter hour (Open-Meteo, for your panels) against actual solar",
     forecastName: "Forecast",
-    forecastOff: "No forecast: set VOLF_SOLAR_LATITUDE, VOLF_SOLAR_LONGITUDE and VOLF_SOLAR_PLANES (see .env.example).",
+    forecastOff: "No forecast: set VOLTAIRE_SOLAR_LATITUDE, VOLTAIRE_SOLAR_LONGITUDE and VOLTAIRE_SOLAR_PLANES (see .env.example).",
     solarToday: "Solar today",
     solarTomorrow: "Solar tomorrow",
     todayVsForecast: "{actual} kWh so far of {forecast} kWh forecast",
@@ -328,7 +328,7 @@ export const STRINGS = {
     efficiencyNote: "{out} of {in} kWh back",
     cycles: "Cycles",
     cyclesNote: "at {kwh} kWh capacity",
-    cyclesUnknown: "set VOLF_BATTERY_KWH",
+    cyclesUnknown: "set VOLTAIRE_BATTERY_KWH",
     tempNote: "coolest–warmest cell · {min}–{max} °C in this range",
     colTempMin: "Coolest cell °C",
     colTempMax: "Warmest cell °C",
@@ -408,7 +408,7 @@ export const STRINGS = {
     stale: "No new data for {min} min",
     updated: "Updated {time}",
     waiting: "Waiting for the first sample",
-    unreachable: "Cannot reach volf",
+    unreachable: "Cannot reach voltaire",
     historyFailed: "Cannot load history: {error}",
     noPriceNow: "No price for now",
     perKwh: "per kWh",
@@ -418,7 +418,7 @@ export const STRINGS = {
 };
 
 export const LANGS = Object.keys(STRINGS);
-const STORE_KEY = "volf.lang";
+const STORE_KEY = "voltaire.lang";
 
 let lang = pick(globalThis.localStorage?.getItem(STORE_KEY));
 

@@ -1,4 +1,4 @@
-// volf's API, proxied by nginx on the same origin.
+// voltaire's API, proxied by nginx on the same origin.
 
 export class HttpError extends Error {
   constructor(path, status) {

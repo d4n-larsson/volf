@@ -1,7 +1,7 @@
 # FoxESS H3 Smart over Modbus TCP: which registers to read and what they mean.
 # All holding registers (function 3); 32-bit values have the high word at the lower address.
 # Sources: evcc template fox-ess-h3-smart.yaml, nathanmarlor/foxess_modbus entity_descriptions.py.
-# Compare `volf probe` with FoxCloud before trusting a value; fix the address or scale here.
+# Compare `voltaire probe` with FoxCloud before trusting a value; fix the address or scale here.
 import modbus;
 import std.option;
 import std.tcp;
@@ -37,7 +37,7 @@ export record Sample {
     import_kwh: float;
     load_kwh: float;
     # The coolest and warmest battery cell and the battery's state of health (%), as its BMS
-    # reports them (none in samples stored before volf read them).
+    # reports them (none in samples stored before voltaire read them).
     cell_min_c: option.Option[float];
     cell_max_c: option.Option[float];
     soh: option.Option[int];
