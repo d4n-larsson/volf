@@ -90,8 +90,3 @@ docker compose exec -T db pg_restore -U voltaire -d voltaire --clean --if-exists
 vo test src/main.vo             # the collector and API
 (cd web && npm test)            # the client's logic
 ```
-
-## Icon
-
-`web/public/icon.svg` was generated with [svgstud.io](https://svgstud.io) and is licensed
-[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); we cropped it and rounded its corners.
