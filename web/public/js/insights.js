@@ -3,19 +3,23 @@ import { isoDay, localDay } from "./format.js";
 
 const QUARTER_MS = 15 * 60_000;
 
-// The house's base load in W: each night's lowest 5-minute average from 01 to 05, the median over
-// the nights (rows from /api/history at a 300 s step), or null before the first night.
+// The house's base load in W: from 01 to 05 each night, the low end (10th percentile) of the
+// 5-minute steps' lowest readings, and the median over the nights (rows from /api/history at a
+// 300 s step); null before the first night. Not the steps' averages: a load that cycles every few
+// minutes (a water heater on its thermostat) lifts every 5-minute average far above what is always on.
 export function baseLoad(rows) {
   const nights = new Map();
   for (const r of rows) {
     const d = new Date(r.ms);
-    if (d.getHours() < 1 || d.getHours() >= 5 || r.load_w == null) continue;
-    nights.set(isoDay(d), Math.min(nights.get(isoDay(d)) ?? Infinity, r.load_w));
+    if (d.getHours() < 1 || d.getHours() >= 5 || r.load_min_w == null) continue;
+    const k = isoDay(d);
+    if (!nights.has(k)) nights.set(k, []);
+    nights.get(k).push(r.load_min_w);
   }
-  const v = [...nights.values()].sort((a, b) => a - b);
-  if (!v.length) return null;
-  const m = v.length >> 1;
-  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+  const lows = [...nights.values()].map((v) => v.sort((a, b) => a - b)[Math.floor((v.length - 1) * 0.1)]).sort((a, b) => a - b);
+  if (!lows.length) return null;
+  const m = lows.length >> 1;
+  return lows.length % 2 ? lows[m] : (lows[m - 1] + lows[m]) / 2;
 }
 
 // What you paid per kWh against the price of using power evenly over each day (the mean of its

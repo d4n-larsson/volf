@@ -122,12 +122,15 @@ test("monthly splits the import cost into the supplier's and the grid's bill", (
   assert.ok(Math.abs(m[1].grid_bill_sek - (6.25 + 6.25)) < 1e-9);
 });
 
-test("baseLoad is the median of each night's lowest 5-minute average from 01 to 05", () => {
-  const at = (d, h, w) => ({ ms: new Date(2026, 11, d, h, 30).getTime(), load_w: w });
+test("baseLoad: the low end of each night's 5-minute lows from 01 to 05, the median over nights", () => {
+  const at = (d, h, m, w) => ({ ms: new Date(2026, 11, d, h, m).getTime(), load_min_w: w });
   assert.equal(baseLoad([]), null);
-  assert.equal(baseLoad([at(16, 23, 100), at(17, 0, 100), at(17, 5, 100)]), null);
-  assert.equal(baseLoad([at(17, 2, 400), at(17, 3, 300), at(18, 1, 500), at(18, 4, 520), at(19, 2, 250), at(19, 22, 90)]), 300);
-  assert.equal(baseLoad([at(17, 2, 400), at(18, 3, 200)]), 300);
+  assert.equal(baseLoad([at(16, 23, 0, 100), at(17, 0, 30, 100), at(17, 5, 0, 100)]), null);
+  // Ten steps a night: the 10th percentile is the lowest; a heater cycling on lifts none of the lows.
+  const night = (d, lows) => lows.map((w, i) => at(d, 1 + (i >> 2), (i % 4) * 15, w));
+  const rows = [...night(17, [700, 650, 720, 6000, 690, 710, 705, 640, 715, 6400]), ...night(18, [800, 780, 790, 810, 820, 805, 795, 785, 815, 800]), ...night(19, [600, 610, 620, 630, 640, 650, 660, 670, 680, 690])];
+  assert.equal(baseLoad(rows), 640);
+  assert.equal(baseLoad(night(17, [700, 650])), 650);
 });
 
 test("timing compares what you paid with using power evenly over each fully priced day", () => {
