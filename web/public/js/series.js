@@ -47,7 +47,7 @@ export const COST_PARTS = [
   { key: "vat_sek", name: "vat" },
 ];
 export const COST_KEYS = [...COST_PARTS.map((p) => p.key), "import_sek", "export_sek", "net_sek"];
-const VALUE_KEYS = ["self_kwh", "battery_used_kwh", "without_sek", "saved_sek"];
+const VALUE_KEYS = ["self_kwh", "battery_used_kwh", "without_sek", "saved_sek", "stored_kwh", "stored_sek"];
 const DAY_KEYS = [...ENERGY_KEYS, ...COST_KEYS, ...VALUE_KEYS, "unpriced_quarters"];
 
 // Where the house's energy came from, in the colors of its sources.

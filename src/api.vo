@@ -100,7 +100,7 @@ fn history(c: Ctx, input: HistoryInput) -> result[http.Response] uses net, clock
 fn energy(c: Ctx, input: EnergyInput) -> result[http.Response] uses net, clock {
     return ok(web.json_reply(
         200,
-        try client_err(store.energy(c.db, c.zone, input.days, try tariffs(c), now_ms()))
+        try client_err(store.energy(c.db, c.zone, input.days, try tariffs(c), c.battery_kwh, now_ms()))
     ));
 }
 
@@ -137,7 +137,7 @@ fn string_days(c: Ctx, input: EnergyInput) -> result[http.Response] uses net {
 
 fn heating_days(c: Ctx, input: EnergyInput) -> result[http.Response] uses net, clock {
     let now = now_ms();
-    let used = try client_err(store.energy(c.db, c.zone, input.days, try tariffs(c), now));
+    let used = try client_err(store.energy(c.db, c.zone, input.days, try tariffs(c), c.battery_kwh, now));
     let d = time.in_zone(try time.load_zone(c.zone), now);
     let today = format("{}-{:02}-{:02}", d.year, d.month, d.day);
     return ok(web.json_reply(

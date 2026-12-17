@@ -31,6 +31,8 @@ let pastNights = [];
 
 
 const sum = (rows, key) => rows.reduce((n, r) => n + r[key], 0);
+// A number with its sign, + included: "+10,1", "−4,3".
+const signed = (v, digits) => (v > 0 ? "+" : "") + num(v, digits);
 const pct = (part, whole) => (whole > 0 ? `${num((100 * part) / whole, 0)} %` : "–");
 // A zoomed window [fromMs, toMs] of the time charts, or null for the whole range.
 let view = null;
@@ -247,8 +249,13 @@ function drawValue(daily) {
   const month = isoDay(new Date()).slice(0, 7);
   const used = sum(rows, "pv_kwh") - sum(rows, "export_kwh");
   stats($("value-stats"), [
-    { label: t("saved"), value: sek(sum(rows, "saved_sek")), sub: t("savedNote", { without: num(sum(rows, "without_sek"), 2) }) },
-    { label: t("thisMonth"), value: sek(sum(pastDays.filter((d) => d.day.startsWith(month)), "saved_sek")), sub: t("thisYear", { saved: num(sum(pastDays.filter((d) => d.day.startsWith(month.slice(0, 4))), "saved_sek"), 0) }) },
+    {
+      label: t("saved"), value: sek(sum(rows, "saved_sek")),
+      sub: t(Math.abs(sum(rows, "stored_kwh")) >= 0.1 ? "savedNoteStored" : "savedNote", {
+        without: num(sum(rows, "without_sek"), 2), kwh: signed(sum(rows, "stored_kwh"), 1), kr: signed(sum(rows, "stored_sek"), 2),
+      }),
+    },
+    { label: t("thisMonth"), value: sek(sum(pastDays.filter((d) => d.day.startsWith(month)), "saved_sek")), sub: t("thisYear", { saved: num(Math.round(sum(pastDays.filter((d) => d.day.startsWith(month.slice(0, 4))), "saved_sek")) || 0, 0) }) },
     { label: t("selfSufficiency"), value: pct(sum(rows, "self_kwh"), sum(rows, "load_kwh")), sub: t("selfSufficiencyNote", { self: num(sum(rows, "self_kwh")), load: num(sum(rows, "load_kwh")) }) },
     { label: t("selfConsumption"), value: pct(used, sum(rows, "pv_kwh")), sub: t("selfConsumptionNote", { used: num(Math.max(used, 0)), pv: num(sum(rows, "pv_kwh")) }) },
   ]);
@@ -257,15 +264,16 @@ function drawValue(daily) {
     valueFmt: (v) => `${num(v)} kWh`,
     tipRows: (r) => [
       ...SOURCES.map((c) => ({ color: c.color, name: c.upName, value: `${num(r[c.up])} kWh` })),
+      { color: "transparent", name: t("storedRow"), value: `${signed(r.stored_kwh, 1)} kWh · ${signed(r.stored_sek, 2)} kr` },
       { color: "transparent", name: t("savedRow"), value: sek(r.saved_sek) },
     ],
     emptyText: t("noValue"),
   });
   table($("value-table"),
-    [t(byWeek ? "colWeekOf" : "colDay"), t("colLoad"), t("colFromSolar"), t("colFromBattery"), t("colFromGrid"), t("colSelfSufficiency"), t("colWithoutSek"), t("colNetSek"), t("colSavedSek")],
+    [t(byWeek ? "colWeekOf" : "colDay"), t("colLoad"), t("colFromSolar"), t("colFromBattery"), t("colFromGrid"), t("colSelfSufficiency"), t("colWithoutSek"), t("colNetSek"), t("colStoredSek"), t("colSavedSek")],
     rows.toReversed().map((r) => [
       r.day, num(r.load_kwh), num(r.solar_direct_kwh), num(r.battery_used_kwh), num(r.grid_used_kwh),
-      r.load_kwh > 0 ? num((100 * r.self_kwh) / r.load_kwh, 0) : "–", num(r.without_sek, 2), num(r.net_sek, 2), num(r.saved_sek, 2),
+      r.load_kwh > 0 ? num((100 * r.self_kwh) / r.load_kwh, 0) : "–", num(r.without_sek, 2), num(r.net_sek, 2), signed(r.stored_sek, 2), num(r.saved_sek, 2),
     ]));
 }
 

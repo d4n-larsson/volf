@@ -52,6 +52,11 @@ export record Day {
     # charge the battery as spent).
     without_sek: float;
     saved_sek: float;
+    # The change in the battery's stored energy over the day (its charge level times its capacity),
+    # and its value at the day's average full price: in saved_sek, so a battery charged for later
+    # does not read as a loss on the day it was charged.
+    stored_kwh: float;
+    stored_sek: float;
 }
 
 # What the database sums per day: energy, and the energy and spot money of the priced quarters.
@@ -74,6 +79,8 @@ record DayRow {
     spot_import_sek: float;
     spot_export_sek: float;
     unpriced_quarters: int;
+    # The change in the battery's charge level over the day, in percentage points.
+    soc_rise: float;
 }
 
 # What is paid per imported kWh on top of the spot price, before VAT, each part as it is named on
@@ -95,7 +102,10 @@ fn bought(kwh: float, peak_kwh: float, spot_sek: float, t: Tariff) -> float {
     return (spot_sek + kwh * (t.supplier_markup + t.energy_tax) + grid) * (1.0 + t.vat_percent / 100.0);
 }
 
-fn priced(r: DayRow, t: Tariff) -> Day {
+# capacity: the battery's capacity in kWh (0: not known, nothing stored is counted).
+# ponytail: stored energy is valued at the day's load-weighted average full price, without the
+# losses of discharging it later; a cost basis carried across days would be exact.
+fn priced(r: DayRow, t: Tariff, capacity: float) -> Day {
     let supplier = r.priced_import_kwh * t.supplier_markup;
     let tax = r.priced_import_kwh * t.energy_tax;
     let grid = (r.priced_import_kwh - r.priced_peak_import_kwh) * t.grid_fee + r.priced_peak_import_kwh * t.grid_peak_fee;
@@ -103,6 +113,11 @@ fn priced(r: DayRow, t: Tariff) -> Day {
     let paid = r.spot_import_sek + supplier + tax + grid + vat;
     let earned = r.spot_export_sek + r.priced_export_kwh * t.export_markup;
     let without = bought(r.priced_load_kwh, r.priced_peak_load_kwh, r.spot_load_sek, t);
+    let stored = r.soc_rise / 100.0 * capacity;
+    var price = 0.0;
+    if r.priced_load_kwh > 0.0 {
+        set price = without / r.priced_load_kwh;
+    }
     return new Day {
         day: r.day,
         pv_kwh: r.pv_kwh,
@@ -124,7 +139,9 @@ fn priced(r: DayRow, t: Tariff) -> Day {
         self_kwh: r.self_kwh,
         battery_used_kwh: r.battery_used_kwh,
         without_sek: without,
-        saved_sek: without - (paid - earned)
+        saved_sek: without - (paid - earned) + stored * price,
+        stored_kwh: stored,
+        stored_sek: stored * price
     };
 }
 
@@ -312,7 +329,7 @@ fn energy_sql() -> str {
     let maxes = map(cols, fn(c) => "max(" + c + ") as " + c);
     let rises = map(cols, fn(c) => c + " - lag(" + c + ") over w as " + c);
     let sums = map(cols, fn(c) => "sum(d." + c + ")::float8 as " + c);
-    return "with q as (select date_bin('15 minutes', ts, 'epoch'::timestamptz) as q, " + join(maxes, ", ") + " from samples where ts >= (((now() at time zone ?)::date - ?::int + 1)::timestamp at time zone ?) - interval '1 hour'" + " group by 1)," + " d as (select q, (q at time zone ?) as lt, " + join(rises, ", ") + " from q window w as (order by q))" + " select to_char(d.lt::date, 'YYYY-MM-DD') as day, " + join(sums, ", ") + "," + " coalesce(sum(d.import_kwh) filter (where p.start is not null), 0)::float8 as priced_import_kwh," + " coalesce(sum(d.import_kwh) filter (where p.start is not null and " + peak.condition("d.lt") + "), 0)::float8 as priced_peak_import_kwh," + " coalesce(sum(d.load_kwh) filter (where p.start is not null), 0)::float8 as priced_load_kwh," + " coalesce(sum(d.load_kwh) filter (where p.start is not null and " + peak.condition("d.lt") + "), 0)::float8 as priced_peak_load_kwh," + " coalesce(sum(d.load_kwh * p.sek_per_kwh), 0)::float8 as spot_load_sek," + " coalesce(sum(least(greatest(d.load_kwh - d.import_kwh, 0), d.pv_kwh + d.discharge_kwh)), 0)::float8 as self_kwh," + " coalesce(sum(least(d.discharge_kwh, greatest(d.load_kwh - d.import_kwh, 0))), 0)::float8 as battery_used_kwh," + " coalesce(sum(d.export_kwh) filter (where p.start is not null), 0)::float8 as priced_export_kwh," + " coalesce(sum(d.import_kwh * p.sek_per_kwh), 0)::float8 as spot_import_sek," + " coalesce(sum(d.export_kwh * p.sek_per_kwh), 0)::float8 as spot_export_sek," + " (count(*) filter (where p.start is null and d.import_kwh + d.export_kwh > 0))::int as unpriced_quarters" + " from d left join prices p on p.start = d.q" + " where d.pv_kwh is not null and d.lt::date > (now() at time zone ?)::date - ?::int" + " group by 1 order by 1";
+    return "with q as (select date_bin('15 minutes', ts, 'epoch'::timestamptz) as q, " + join(maxes, ", ") + ", (array_agg(soc order by ts desc))[1] as soc_last from samples where ts >= (((now() at time zone ?)::date - ?::int + 1)::timestamp at time zone ?) - interval '1 hour'" + " group by 1)," + " d as (select q, (q at time zone ?) as lt, " + join(rises, ", ") + ", soc_last - lag(soc_last) over w as soc_rise from q window w as (order by q))" + " select to_char(d.lt::date, 'YYYY-MM-DD') as day, " + join(sums, ", ") + "," + " coalesce(sum(d.import_kwh) filter (where p.start is not null), 0)::float8 as priced_import_kwh," + " coalesce(sum(d.import_kwh) filter (where p.start is not null and " + peak.condition("d.lt") + "), 0)::float8 as priced_peak_import_kwh," + " coalesce(sum(d.load_kwh) filter (where p.start is not null), 0)::float8 as priced_load_kwh," + " coalesce(sum(d.load_kwh) filter (where p.start is not null and " + peak.condition("d.lt") + "), 0)::float8 as priced_peak_load_kwh," + " coalesce(sum(d.load_kwh * p.sek_per_kwh), 0)::float8 as spot_load_sek," + " coalesce(sum(least(greatest(d.load_kwh - d.import_kwh, 0), d.pv_kwh + d.discharge_kwh)), 0)::float8 as self_kwh," + " coalesce(sum(least(d.discharge_kwh, greatest(d.load_kwh - d.import_kwh, 0))), 0)::float8 as battery_used_kwh," + " coalesce(sum(d.export_kwh) filter (where p.start is not null), 0)::float8 as priced_export_kwh," + " coalesce(sum(d.import_kwh * p.sek_per_kwh), 0)::float8 as spot_import_sek," + " coalesce(sum(d.export_kwh * p.sek_per_kwh), 0)::float8 as spot_export_sek," + " (count(*) filter (where p.start is null and d.import_kwh + d.export_kwh > 0))::int as unpriced_quarters," + " coalesce(sum(d.soc_rise), 0)::float8 as soc_rise" + " from d left join prices p on p.start = d.q" + " where d.pv_kwh is not null and d.lt::date > (now() at time zone ?)::date - ?::int" + " group by 1 order by 1";
 }
 
 # energy_sql's parameters, in order; the holidays cover every year the days touch.
@@ -333,6 +350,7 @@ export fn energy(
     zone: str,
     days: int,
     tariff_of: fn(str) -> Tariff,
+    capacity: float,
     now: int
 ) -> result[list[Day]] uses net {
     let rows: list[DayRow] = try client.query_as(
@@ -340,7 +358,7 @@ export fn energy(
         client.sql(energy_sql()),
         try energy_params(zone, days, now)
     );
-    return ok(map(rows, fn(r) => priced(r, tariff_of(r.day))));
+    return ok(map(rows, fn(r) => priced(r, tariff_of(r.day), capacity)));
 }
 
 test "priced splits the import cost as the bills do, peak grid fee in höglasttid" {
@@ -362,7 +380,8 @@ test "priced splits the import cost as the bills do, peak grid fee in höglastti
         priced_export_kwh: 2.0,
         spot_import_sek: 12.0,
         spot_export_sek: 2.5,
-        unpriced_quarters: 1
+        unpriced_quarters: 1,
+        soc_rise: 0.0
     };
     let t = new Tariff {
         supplier_markup: 0.05,
@@ -372,7 +391,7 @@ test "priced splits the import cost as the bills do, peak grid fee in höglastti
         vat_percent: 25.0,
         export_markup: 0.1
     };
-    let d = priced(r, t);
+    let d = priced(r, t, 10.0);
     expect_eq(d.supplier_sek, 0.5);
     expect_eq(d.energy_tax_sek, 4.0);
     expect_eq(d.grid_fee_sek, 3.5);
@@ -384,6 +403,13 @@ test "priced splits the import cost as the bills do, peak grid fee in höglastti
     # Without the system: (14 + 12 * 0.45 + 8 * 0.25 + 4 * 0.5) * 1.25 = 29.25 kr.
     expect(abs(d.without_sek - 29.25) < 0.000000001);
     expect(abs(d.saved_sek - 6.95) < 0.000000001);
+    # Half the battery charged for later: 5 kWh at the day's average 29.25 / 12 kr.
+    let half = clone(r);
+    set half.soc_rise = 50.0;
+    let charged = priced(half, t, 10.0);
+    expect(abs(charged.stored_sek - 12.1875) < 0.000000001);
+    expect(abs(charged.saved_sek - (6.95 + 12.1875)) < 0.000000001);
+    expect_eq(priced(half, t, 0.0).stored_sek, 0.0);
 }
 
 export fn ping(db: client.Database[uses net]) -> result[void] uses net {
